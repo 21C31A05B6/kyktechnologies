@@ -365,7 +365,7 @@ async function updateAuthNavigation() {
 
   const signupLink = navCta.querySelector('a[href="/login.html?mode=signup"]');
 
-  if (!loginLinks.length || !signupLinks.length || !loginLink || !signupLink) return;
+  if (!loginLinks.length && !navCta.querySelector(".dashboard-link")) return;
 
 
 
@@ -466,6 +466,12 @@ async function updateAuthNavigation() {
   loginLinks.forEach((link) => setAuthControlVisible(link, !loggedIn));
 
   signupLinks.forEach((link) => setAuthControlVisible(link, !loggedIn));
+
+  // When logged in, remove any lingering guest buttons or mobile actions
+  if (loggedIn) {
+    navCta.querySelectorAll('a[href*="mode=signup"], a[href="/contact.html"]').forEach(el => el.remove());
+    document.querySelectorAll(".mobile-nav-actions").forEach(el => el.remove());
+  }
 
 
 
@@ -715,25 +721,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Populate mobile quick-actions inside .nav-links drawer if on public site
 
-    if (!links.querySelector(".mobile-nav-actions") && document.querySelector(".nav-cta")) {
-
-      const mobileActionLi = document.createElement("li");
-
-      mobileActionLi.className = "mobile-nav-actions";
-
-      mobileActionLi.innerHTML = '<div style="display:flex; flex-direction:column; gap:10px; margin-top:20px; padding-top:16px; border-top:1px solid rgba(255,255,255,.1);">' +
-
-        '<a href="/login.html" class="btn btn-outline-light" style="width:100%; justify-content:center; text-align:center;">Login</a>' +
-
-        '<a href="/login.html?mode=signup" class="btn btn-primary" style="width:100%; justify-content:center; text-align:center;">Signup</a>' +
-
-        '<a href="/contact.html" class="btn btn-primary" style="width:100%; justify-content:center; text-align:center; background:var(--orange-dark);">Contact us</a>' +
-
-        '</div>';
-
-      links.appendChild(mobileActionLi);
-
-    }
+    // Clean up any stale mobile quick actions
+    document.querySelectorAll(".mobile-nav-actions").forEach(el => el.remove());
 
   }
 

@@ -77,9 +77,7 @@ img, video, canvas, iframe {
     padding: 8px 14px !important;
     font-size: 0.8rem !important;
   }
-  .nav-cta .btn-outline-light {
-    display: none !important;
-  }
+  /* .btn-outline-light display preserved */
 
   /* Hamburger Toggle Button */
   .nav-toggle {
@@ -155,17 +153,26 @@ img, video, canvas, iframe {
   }
 }
 
-/* On small mobile (< 640px): hide bulky header buttons for a clean bar */
+/* On small mobile (< 640px): compact header bar */
 @media (max-width: 640px) {
   .site-header .wrap {
     padding: 0 14px !important;
   }
   .nav-cta {
-    display: none !important;
-  }
-  .nav {
+    display: flex !important;
     order: 2 !important;
     margin-left: auto !important;
+    margin-right: 8px !important;
+    gap: 6px !important;
+  }
+  .nav-cta .btn {
+    padding: 6px 12px !important;
+    font-size: 0.78rem !important;
+    white-space: nowrap !important;
+  }
+  .nav {
+    order: 3 !important;
+    margin-left: 0 !important;
   }
 }
 

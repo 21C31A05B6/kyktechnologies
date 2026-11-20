@@ -210,7 +210,7 @@ ul{margin:0; padding:0; list-style:none;}
   }
   .nav-links.open{display:flex;}
   .nav-toggle{display:block;}
-  .nav-cta .btn-outline-light{display:none;}
+  
 }
 
 /* ---------- Hero ---------- */
