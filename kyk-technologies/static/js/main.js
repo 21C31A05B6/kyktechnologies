@@ -265,301 +265,248 @@ var HRMS_ALLOWED_ROLES = window.HRMS_ALLOWED_ROLES;
 
 
 
-function getUserToken() {
-
-  return localStorage.getItem(USER_TOKEN_KEY) || "";
-
+function parseTokenPayload(token) {
+  try {
+    if (!token || typeof token !== "string" || !token.includes(".")) return null;
+    const part = token.split(".")[0];
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const json = decodeURIComponent(
+      atob(padded)
+        .split("")
+        .map(c => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2))
+        .join("")
+    );
+    return JSON.parse(json);
+  } catch (e) {
+    try {
+      const part = token.split(".")[0];
+      const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+      const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+      return JSON.parse(atob(padded));
+    } catch (e2) {
+      return null;
+    }
+  }
 }
 
+function isTokenValid(token) {
+  if (!token) return false;
+  const payload = parseTokenPayload(token);
+  if (!payload) return false;
+  // If exp field is present, verify it hasn't expired (exp is in epoch seconds)
+  if (payload.exp && typeof payload.exp === "number") {
+    if (payload.exp <= Math.floor(Date.now() / 1000)) {
+      return false; // Token has expired
+    }
+  }
+  return true;
+}
 
+function getUserToken() {
+  const token = localStorage.getItem(USER_TOKEN_KEY) || "";
+  if (token && !isTokenValid(token)) {
+    localStorage.removeItem(USER_TOKEN_KEY);
+    return "";
+  }
+  return token;
+}
 
 function getAdminToken() {
-
-  return localStorage.getItem(ADMIN_TOKEN_KEY) || "";
-
+  const token = localStorage.getItem(ADMIN_TOKEN_KEY) || "";
+  if (token && !isTokenValid(token)) {
+    localStorage.removeItem(ADMIN_TOKEN_KEY);
+    localStorage.removeItem("kyk_admin_role_cache");
+    return "";
+  }
+  return token;
 }
-
-
 
 function setAuthControlVisible(element, visible) {
-
-  if (element) element.classList.toggle("auth-control-hidden", !visible);
-
-}
-
-
-
-function addDashboardLink(navCta, dashboardPath) {
-
-  let dashboardLink = navCta.querySelector(".dashboard-link");
-
-  if (!dashboardLink) {
-
-    dashboardLink = document.createElement("a");
-
-    dashboardLink.className = "btn btn-primary dashboard-link";
-
-    dashboardLink.style.cssText = "padding:9px 18px;font-size:.85rem;";
-
-    dashboardLink.textContent = "Dashboard";
-
-    navCta.insertBefore(dashboardLink, navCta.firstElementChild);
-
+  if (element) {
+    element.classList.toggle("auth-control-hidden", !visible);
+    element.style.display = visible ? "" : "none";
   }
-
-  const token = getAdminToken() || getUserToken() || "";
-
-  dashboardLink.href = "/" + dashboardPath + (token ? "?token=" + encodeURIComponent(token) : "");
-
 }
 
-
-
-function addLogoutButton(navCta, loginLink, clearTokens) {
-
-  let logoutButton = navCta.querySelector(".user-logout-btn");
-
-  if (!logoutButton) {
-
-    logoutButton = document.createElement("button");
-
-    logoutButton.type = "button";
-
-    logoutButton.className = "btn btn-primary user-logout-btn";
-
-    logoutButton.style.cssText = "padding:9px 18px;font-size:.85rem;";
-
-    logoutButton.textContent = "Logout";
-
-    logoutButton.addEventListener("click", () => {
-
-      clearTokens();
-
-      location.reload();
-
-    });
-
-    navCta.insertBefore(logoutButton, loginLink);
-
-  }
-
-  return logoutButton;
-
-}
-
-
-
-async function updateAuthNavigation() {
-
+function renderAuthNav(loggedIn, dashboardPath, currentRole, token) {
   const navCta = document.querySelector(".nav-cta");
-
   if (!navCta) return;
 
+  if (loggedIn && dashboardPath) {
+    // ── Logged In State: Show Dashboard & Logout, Hide Login & Signup ──
+    navCta.querySelectorAll('a[href="/login.html"], a[href="/login.html?mode=signup"], a[href*="mode=signup"]').forEach(el => {
+      el.classList.add("auth-control-hidden");
+      el.style.display = "none";
+    });
 
+    let dashLink = navCta.querySelector(".dashboard-link");
+    if (!dashLink) {
+      dashLink = document.createElement("a");
+      dashLink.className = "btn btn-primary dashboard-link";
+      dashLink.style.cssText = "padding:9px 18px;font-size:.85rem;";
+      dashLink.textContent = "Dashboard";
+      navCta.prepend(dashLink);
+    }
+    dashLink.href = "/" + dashboardPath + (token ? "?token=" + encodeURIComponent(token) : "");
+    dashLink.classList.remove("auth-control-hidden");
+    dashLink.style.display = "inline-flex";
 
-  const loginLinks = document.querySelectorAll('a[href="/login.html"]');
+    const canAccessHrms = Boolean(!getUserToken() && currentRole && HRMS_ALLOWED_ROLES.has(currentRole));
+    let hrmsLink = navCta.querySelector(".hrms-portal-link");
+    if (canAccessHrms) {
+      if (!hrmsLink) {
+        hrmsLink = document.createElement("a");
+        hrmsLink.className = "btn btn-outline-light hrms-portal-link";
+        hrmsLink.style.cssText = "padding:9px 18px;font-size:.85rem;border-color:var(--orange);color:var(--orange);font-weight:600;display:inline-flex;align-items:center;gap:6px;";
+        hrmsLink.textContent = "🏢 HRMS Portal";
+        dashLink.after(hrmsLink);
+      }
+      hrmsLink.href = "/hrms-portal.html" + (token ? "?token=" + encodeURIComponent(token) : "");
+      hrmsLink.classList.remove("auth-control-hidden");
+      hrmsLink.style.display = "inline-flex";
+    } else if (hrmsLink) {
+      hrmsLink.remove();
+    }
 
-  const signupLinks = document.querySelectorAll('a[href="/login.html?mode=signup"]');
-
-  const loginLink = navCta.querySelector('a[href="/login.html"]');
-
-  const signupLink = navCta.querySelector('a[href="/login.html?mode=signup"]');
-
-  if (!loginLinks.length && !navCta.querySelector(".dashboard-link")) return;
-
-
-
-  const userToken = getUserToken();
-
-  const adminToken = getAdminToken();
-
-  let dashboardPath = userToken ? "user-dashboard.html" : "";
-
-  let currentRole = userToken ? "user" : "";
-
-
-
-  if (adminToken) {
-
-    // Use cached role if available (avoids an API round-trip on every page)
-
-    const ROLE_CACHE_KEY = "kyk_admin_role_cache";
-
-    const cached = (() => { try { return JSON.parse(localStorage.getItem(ROLE_CACHE_KEY) || "null"); } catch(e) { return null; } })();
-
-    const tokenSig = adminToken.slice(-12); // last 12 chars as a cheap token fingerprint
-
-
-
-    if (cached && cached.sig === tokenSig && cached.role) {
-
-      currentRole = cached.role;
-
-      dashboardPath = PUBLIC_ROLE_HOME[cached.role] || "admin.html";
-
-      // Silently refresh in background — doesn't block UI
-
-      fetch(`${API}/auth/me`, { headers: { Authorization: `Bearer ${adminToken}` } })
-
-        .then(r => r.ok ? r.json() : null)
-
-        .then(data => {
-
-          if (data && data.admin) {
-
-            localStorage.setItem(ROLE_CACHE_KEY, JSON.stringify({ sig: tokenSig, role: data.admin.role }));
-
-            if (!HRMS_ALLOWED_ROLES.has(data.admin.role)) {
-
-              const hl = navCta.querySelector(".hrms-portal-link");
-
-              if (hl) hl.remove();
-
-            }
-
-          } else {
-
-            localStorage.removeItem(ADMIN_TOKEN_KEY);
-
-            localStorage.removeItem(ROLE_CACHE_KEY);
-
-          }
-
-        }).catch(() => {});
-
-    } else {
-
-      try {
-
-        const response = await fetch(`${API}/auth/me`, {
-
-          headers: { Authorization: `Bearer ${adminToken}` },
-
-        });
-
-        if (!response.ok) throw new Error("Admin session expired");
-
-        const data = await response.json();
-
-        currentRole = (data.admin && data.admin.role) || "";
-
-        dashboardPath = PUBLIC_ROLE_HOME[currentRole] || "admin.html";
-
-        localStorage.setItem(ROLE_CACHE_KEY, JSON.stringify({ sig: tokenSig, role: currentRole }));
-
-      } catch (error) {
-
+    let logoutBtn = navCta.querySelector(".user-logout-btn");
+    if (!logoutBtn) {
+      logoutBtn = document.createElement("button");
+      logoutBtn.type = "button";
+      logoutBtn.className = "btn btn-outline-light user-logout-btn";
+      logoutBtn.style.cssText = "padding:9px 18px;font-size:.85rem;";
+      logoutBtn.textContent = "Logout";
+      logoutBtn.addEventListener("click", async () => {
+        const at = localStorage.getItem(ADMIN_TOKEN_KEY);
+        const ut = localStorage.getItem(USER_TOKEN_KEY);
+        if (at) {
+          try { await fetch(`${API}/auth/logout`, { method: "POST", headers: { Authorization: `Bearer ${at}` } }); } catch(e){}
+        }
+        if (ut) {
+          try { await fetch(`${API}/auth/user-logout`, { method: "POST", headers: { Authorization: `Bearer ${ut}` } }); } catch(e){}
+        }
+        localStorage.removeItem(USER_TOKEN_KEY);
         localStorage.removeItem(ADMIN_TOKEN_KEY);
-
         localStorage.removeItem("kyk_admin_role_cache");
-
-      }
-
+        try { sessionStorage.clear(); } catch(e){}
+        renderAuthNav(false);
+      });
+      navCta.appendChild(logoutBtn);
     }
-
-  }
-
-
-
-  const loggedIn = Boolean(dashboardPath);
-
-  loginLinks.forEach((link) => setAuthControlVisible(link, !loggedIn));
-
-  signupLinks.forEach((link) => setAuthControlVisible(link, !loggedIn));
-
-  // When logged in, remove any lingering guest buttons or mobile actions
-  if (loggedIn) {
-    navCta.querySelectorAll('a[href*="mode=signup"], a[href="/contact.html"]').forEach(el => el.remove());
-    document.querySelectorAll(".mobile-nav-actions").forEach(el => el.remove());
-  }
-
-
-
-  let dashboardLink = navCta.querySelector(".dashboard-link");
-
-  if (loggedIn) addDashboardLink(navCta, dashboardPath);
-
-  dashboardLink = navCta.querySelector(".dashboard-link");
-
-  setAuthControlVisible(dashboardLink, loggedIn);
-
-
-
-  let hrmsLink = navCta.querySelector(".hrms-portal-link");
-
-  const canAccessHrms = Boolean(loggedIn && !userToken && currentRole && HRMS_ALLOWED_ROLES.has(currentRole));
-
-  if (canAccessHrms) {
-
-    if (!hrmsLink) {
-
-      hrmsLink = document.createElement("a");
-
-      hrmsLink.className = "btn btn-outline-light hrms-portal-link";
-
-      hrmsLink.style.cssText = "padding:9px 18px;font-size:.85rem;border-color:var(--orange);color:var(--orange);font-weight:600;display:inline-flex;align-items:center;gap:6px;";
-
-      hrmsLink.textContent = "🏢 HRMS Portal";
-
-    }
-
-    const currentToken = adminToken || userToken || "";
-
-    hrmsLink.href = "/hrms-portal.html" + (currentToken ? "?token=" + encodeURIComponent(currentToken) : "");
-
-    if (dashboardLink && dashboardLink.nextSibling !== hrmsLink) {
-
-      if (dashboardLink.nextSibling) {
-
-        navCta.insertBefore(hrmsLink, dashboardLink.nextSibling);
-
-      } else {
-
-        navCta.appendChild(hrmsLink);
-
-      }
-
-    }
-
+    logoutBtn.classList.remove("auth-control-hidden");
+    logoutBtn.style.display = "inline-flex";
   } else {
+    // ── Guest State (Without Login): Show Login & Signup, Remove Dashboard & Logout ──
+    navCta.querySelectorAll(".dashboard-link, .user-logout-btn, .hrms-portal-link").forEach(el => el.remove());
 
-    document.querySelectorAll(".hrms-portal-link, a[href*='hrms-portal'], .hrms-portal-btn").forEach(el => el.remove());
+    let loginBtn = navCta.querySelector('a[href="/login.html"]');
+    if (!loginBtn) {
+      loginBtn = document.createElement("a");
+      loginBtn.href = "/login.html";
+      loginBtn.className = "btn btn-outline-light";
+      loginBtn.style.cssText = "padding:9px 18px;font-size:.85rem;";
+      loginBtn.textContent = "Login";
+      navCta.prepend(loginBtn);
+    } else {
+      loginBtn.className = "btn btn-outline-light";
+      loginBtn.style.cssText = "padding:9px 18px;font-size:.85rem;";
+      loginBtn.textContent = "Login";
+    }
+    loginBtn.classList.remove("auth-control-hidden");
+    loginBtn.style.display = "inline-flex";
 
+    let signupBtn = navCta.querySelector('a[href="/login.html?mode=signup"]');
+    if (!signupBtn) {
+      signupBtn = document.createElement("a");
+      signupBtn.href = "/login.html?mode=signup";
+      signupBtn.className = "btn btn-primary";
+      signupBtn.style.cssText = "padding:9px 18px;font-size:.85rem;";
+      signupBtn.textContent = "Signup";
+      loginBtn.after(signupBtn);
+    } else {
+      signupBtn.className = "btn btn-primary";
+      signupBtn.style.cssText = "padding:9px 18px;font-size:.85rem;";
+      signupBtn.textContent = "Signup";
+    }
+    signupBtn.classList.remove("auth-control-hidden");
+    signupBtn.style.display = "inline-flex";
   }
-
-
-
-  const logoutButton = addLogoutButton(navCta, loginLink, async () => {
-
-    const at = getAdminToken();
-
-    const ut = getUserToken();
-
-    if (at) {
-
-      try { await fetch(`${API}/auth/logout`, { method: "POST", headers: { Authorization: `Bearer ${at}` } }); } catch(e){}
-
-    }
-
-    if (ut) {
-
-      try { await fetch(`${API}/auth/user-logout`, { method: "POST", headers: { Authorization: `Bearer ${ut}` } }); } catch(e){}
-
-    }
-
-    localStorage.removeItem(USER_TOKEN_KEY);
-
-    localStorage.removeItem(ADMIN_TOKEN_KEY);
-
-    localStorage.removeItem("kyk_admin_role_cache");
-
-  });
-
-  setAuthControlVisible(logoutButton, loggedIn);
-
 }
 
+async function updateAuthNavigation() {
+  const navCta = document.querySelector(".nav-cta");
+  if (!navCta) return;
 
+  const userToken = getUserToken();
+  const adminToken = getAdminToken();
+
+  let dashboardPath = "";
+  let currentRole = "";
+
+  if (adminToken) {
+    const payload = parseTokenPayload(adminToken);
+    const ROLE_CACHE_KEY = "kyk_admin_role_cache";
+    const cached = (() => { try { return JSON.parse(localStorage.getItem(ROLE_CACHE_KEY) || "null"); } catch(e) { return null; } })();
+    const tokenSig = adminToken.slice(-12);
+
+    if (cached && cached.sig === tokenSig && cached.role) {
+      currentRole = cached.role;
+      dashboardPath = PUBLIC_ROLE_HOME[cached.role] || "admin.html";
+    } else if (payload && payload.role) {
+      currentRole = payload.role;
+      dashboardPath = PUBLIC_ROLE_HOME[payload.role] || "admin.html";
+      localStorage.setItem(ROLE_CACHE_KEY, JSON.stringify({ sig: tokenSig, role: currentRole }));
+    } else {
+      dashboardPath = "admin.html";
+    }
+
+    renderAuthNav(true, dashboardPath, currentRole, adminToken);
+
+    // Validate with backend to ensure session was not revoked
+    fetch(`${API}/auth/me`, { headers: { Authorization: `Bearer ${adminToken}` } })
+      .then(r => {
+        if (!r.ok) {
+          localStorage.removeItem(ADMIN_TOKEN_KEY);
+          localStorage.removeItem(ROLE_CACHE_KEY);
+          renderAuthNav(false);
+          return null;
+        }
+        return r.json();
+      })
+      .then(data => {
+        if (data && data.admin) {
+          const freshRole = data.admin.role;
+          localStorage.setItem(ROLE_CACHE_KEY, JSON.stringify({ sig: tokenSig, role: freshRole }));
+          const freshPath = PUBLIC_ROLE_HOME[freshRole] || "admin.html";
+          renderAuthNav(true, freshPath, freshRole, adminToken);
+        }
+      })
+      .catch(() => {});
+  } else if (userToken) {
+    dashboardPath = "user-dashboard.html";
+    currentRole = "user";
+
+    renderAuthNav(true, dashboardPath, currentRole, userToken);
+
+    fetch(`${API}/auth/user/me`, { headers: { Authorization: `Bearer ${userToken}` } })
+      .then(r => {
+        if (!r.ok) {
+          localStorage.removeItem(USER_TOKEN_KEY);
+          renderAuthNav(false);
+          return null;
+        }
+        return r.json();
+      })
+      .then(data => {
+        if (data && data.user) {
+          renderAuthNav(true, "user-dashboard.html", "user", userToken);
+        }
+      })
+      .catch(() => {});
+  } else {
+    renderAuthNav(false);
+  }
+}
 
 document.addEventListener("DOMContentLoaded", updateAuthNavigation);
 

@@ -43,8 +43,9 @@
         <li><a href="/contact.html">Contact</a></li>
       </ul>
     </nav>
-    <div class="nav-cta" style="display:flex; gap:10px; align-items:center;">
-      <a href="/login.html" class="btn btn-primary" style="padding:9px 18px; font-size:.85rem;">Login</a>
+        <div class="nav-cta" style="display:flex; gap:10px; align-items:center;">
+      <a href="/login.html" class="btn btn-outline-light" style="padding:9px 18px; font-size:.85rem;">Login</a>
+      <a href="/login.html?mode=signup" class="btn btn-primary" style="padding:9px 18px; font-size:.85rem;">Signup</a>
     </div>
   </div>
 </header>
@@ -413,7 +414,7 @@
   </div>
 </footer>
 
-<script src="/js/main.js?v=20261120-v1" defer></script>
+<script src="/js/main.js?v=20261124-nav-v2" defer></script>
 <script>
   // Load live insights from backend
   fetch('/api/insights').then(r => r.json()).then(({insights}) => {
