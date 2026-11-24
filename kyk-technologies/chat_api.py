@@ -23,6 +23,7 @@ from functools import wraps
 from flask import jsonify, request, send_from_directory, current_app
 from flask_socketio import emit, join_room, leave_room, rooms, disconnect
 from sqlalchemy import select, and_, or_, func, desc
+from sqlalchemy.orm import selectinload, joinedload
 from werkzeug.utils import secure_filename
 
 import db
@@ -402,72 +403,97 @@ def register_chat_routes(app, socketio, deps):
             ).order_by(desc(ChatConversation.updated_at))
 
             conv_rows = session.scalars(conv_query).all()
+            if not conv_rows:
+                return jsonify([])
+
+            all_conv_ids = [c.id for c in conv_rows]
+
+            # 1. High-Performance Bulk Fetch: latest messages for all conversations in ONE query
+            subq = select(
+                ChatMessage.conversation_id,
+                func.max(ChatMessage.id).label("max_id")
+            ).where(
+                ChatMessage.conversation_id.in_(all_conv_ids)
+            ).group_by(ChatMessage.conversation_id).subquery()
+
+            latest_messages = session.scalars(
+                select(ChatMessage).options(
+                    selectinload(ChatMessage.attachments),
+                    selectinload(ChatMessage.reactions)
+                ).join(
+                    subq,
+                    and_(
+                        ChatMessage.conversation_id == subq.c.conversation_id,
+                        ChatMessage.id == subq.c.max_id
+                    )
+                )
+            ).all()
+            last_msg_map = {m.conversation_id: m for m in latest_messages}
+
+            # 2. High-Performance Bulk Unread Counts: zero queries when up to date
+            unread_map = {}
+            for cid in all_conv_ids:
+                mem = membership_map.get(cid)
+                lmsg = last_msg_map.get(cid)
+                if not lmsg:
+                    unread_map[cid] = 0
+                elif mem and mem.last_read_message_id and mem.last_read_message_id >= lmsg.id:
+                    unread_map[cid] = 0
+                else:
+                    last_read = (mem.last_read_message_id if mem else 0) or 0
+                    unread_map[cid] = session.scalar(
+                        select(func.count(ChatMessage.id)).where(
+                            and_(
+                                ChatMessage.conversation_id == cid,
+                                ChatMessage.id > last_read,
+                                ChatMessage.sender_id != user_id,
+                                ChatMessage.is_deleted.is_(False),
+                            )
+                        )
+                    ) or 0
+
+            # 3. High-Performance Bulk Peer Join: 1 single join query for all direct chats
+            direct_conv_ids = [c.id for c in conv_rows if c.type == "direct"]
+            peer_map = {}
+            if direct_conv_ids:
+                peer_rows = session.execute(
+                    select(ChatConversationMember.conversation_id, User).join(
+                        User, ChatConversationMember.user_id == User.id
+                    ).where(
+                        and_(
+                            ChatConversationMember.conversation_id.in_(direct_conv_ids),
+                            ChatConversationMember.user_id != user_id,
+                            ChatConversationMember.left_at.is_(None)
+                        )
+                    )
+                ).all()
+                for cid, p_user in peer_rows:
+                    if p_user:
+                        is_online = p_user.id in _online_users and len(_online_users[p_user.id]["sids"]) > 0
+                        peer_map[cid] = {
+                            "id": p_user.id,
+                            "name": p_user.name,
+                            "email": p_user.email,
+                            "role": p_user.role,
+                            "isOnline": is_online,
+                            "status": _online_users.get(p_user.id, {}).get("status", "offline" if not is_online else "online"),
+                        }
+
+            # 4. Instant In-Memory Assembly (0 additional SQL queries)
             result = []
-
             for conv in conv_rows:
-                # Latest message
-                last_msg = session.scalars(
-                    select(ChatMessage).where(
-                        ChatMessage.conversation_id == conv.id
-                    ).order_by(desc(ChatMessage.id)).limit(1)
-                ).first()
-
-                # Unread count
                 mem = membership_map.get(conv.id)
-                unread_count = 0
-                if mem and mem.last_read_message_id:
-                    unread_count = session.scalar(
-                        select(func.count(ChatMessage.id)).where(
-                            and_(
-                                ChatMessage.conversation_id == conv.id,
-                                ChatMessage.id > mem.last_read_message_id,
-                                ChatMessage.sender_id != user_id,
-                                ChatMessage.is_deleted.is_(False),
-                            )
-                        )
-                    ) or 0
-                elif mem and not mem.last_read_message_id:
-                    unread_count = session.scalar(
-                        select(func.count(ChatMessage.id)).where(
-                            and_(
-                                ChatMessage.conversation_id == conv.id,
-                                ChatMessage.sender_id != user_id,
-                                ChatMessage.is_deleted.is_(False),
-                            )
-                        )
-                    ) or 0
-
+                last_msg = last_msg_map.get(conv.id)
                 item = conv.to_dict()
-                item["unreadCount"] = unread_count
+                item["unreadCount"] = unread_map.get(conv.id, 0)
                 item["isMuted"] = mem.is_muted if mem else False
                 item["myRole"] = mem.role if mem else ("viewer" if conv.is_announcement else "member")
                 item["lastMessage"] = last_msg.to_dict() if last_msg else None
 
-                # For direct conversations, calculate peer profile details & presence
-                if conv.type == "direct":
-                    peer_member = session.scalars(
-                        select(ChatConversationMember).where(
-                            and_(
-                                ChatConversationMember.conversation_id == conv.id,
-                                ChatConversationMember.user_id != user_id,
-                            )
-                        )
-                    ).first()
-                    if peer_member:
-                        peer_user = session.get(User, peer_member.user_id)
-                        if peer_user:
-                            is_online = peer_user.id in _online_users and len(_online_users[peer_user.id]["sids"]) > 0
-                            item["peer"] = {
-                                "id": peer_user.id,
-                                "name": peer_user.name,
-                                "email": peer_user.email,
-                                "role": peer_user.role,
-                                "isOnline": is_online,
-                                "status": _online_users.get(peer_user.id, {}).get("status", "offline" if not is_online else "online"),
-                            }
-                            # Override title with peer's name if not explicitly set
-                            if not item["title"]:
-                                item["title"] = peer_user.name
+                if conv.type == "direct" and conv.id in peer_map:
+                    item["peer"] = peer_map[conv.id]
+                    if not item["title"]:
+                        item["title"] = peer_map[conv.id]["name"]
                 result.append(item)
 
             return jsonify(result)
@@ -653,9 +679,11 @@ def register_chat_routes(app, socketio, deps):
                 if not member and not conv.is_announcement and _norm_role(user.get("role")) != "super_admin":
                     return error("You are not a member of this conversation.", 403)
 
-                # Members list
-                members = session.scalars(
-                    select(ChatConversationMember).where(
+                # Members list joined with User in a single bulk query
+                member_rows = session.execute(
+                    select(ChatConversationMember, User).join(
+                        User, ChatConversationMember.user_id == User.id
+                    ).where(
                         and_(
                             ChatConversationMember.conversation_id == conv_id,
                             ChatConversationMember.left_at.is_(None),
@@ -664,9 +692,8 @@ def register_chat_routes(app, socketio, deps):
                 ).all()
 
                 member_list = []
-                for m in members:
+                for m, u in member_rows:
                     try:
-                        u = session.get(User, m.user_id)
                         if u:
                             is_online = u.id in _online_users and len(_online_users[u.id]["sids"]) > 0
                             member_list.append({
@@ -681,9 +708,12 @@ def register_chat_routes(app, socketio, deps):
                     except Exception:
                         pass
 
-                # Pinned messages
+                # Pinned messages with eager loaded attachments & reactions
                 pinned = session.scalars(
-                    select(ChatMessage).where(
+                    select(ChatMessage).options(
+                        selectinload(ChatMessage.attachments),
+                        selectinload(ChatMessage.reactions)
+                    ).where(
                         and_(
                             ChatMessage.conversation_id == conv_id,
                             ChatMessage.is_pinned.is_(True),
@@ -946,7 +976,11 @@ def register_chat_routes(app, socketio, deps):
                 limit = min(int(request.args.get("limit", 50)), 100)
                 before_id = request.args.get("before_id")
 
-                query = select(ChatMessage).where(
+                query = select(ChatMessage).options(
+                    selectinload(ChatMessage.attachments),
+                    selectinload(ChatMessage.reactions),
+                    joinedload(ChatMessage.reply_to)
+                ).where(
                     ChatMessage.conversation_id == conv_id
                 )
                 if before_id:

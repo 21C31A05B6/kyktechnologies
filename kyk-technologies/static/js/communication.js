@@ -376,8 +376,22 @@
 
   // ── Conversations ──────────────────────────────────────────────────────────
   async function loadConversations() {
+    // Instant Cache Hydration: Render cached conversation list in 0ms
     try {
-      conversations = await api('/chat/conversations');
+      const cached = sessionStorage.getItem('kyk_conversations_cache');
+      if (cached && (!conversations || conversations.length === 0)) {
+        conversations = JSON.parse(cached);
+        renderConversationsList();
+        if (!currentConvId && conversations.length > 0) {
+          selectConversation(conversations[0].id);
+        }
+      }
+    } catch (e) {}
+
+    try {
+      const freshConvs = await api('/chat/conversations');
+      conversations = freshConvs;
+      try { sessionStorage.setItem('kyk_conversations_cache', JSON.stringify(freshConvs)); } catch (e) {}
       renderConversationsList();
       if (!currentConvId && conversations.length > 0) {
         selectConversation(conversations[0].id);
@@ -482,8 +496,11 @@
       socket.emit('join_conversation', { conversationId: convId });
     }
 
-    loadPinnedBanner(convId);
-    await loadMessages(convId);
+    // High performance parallel fetch: load messages and pinned banner simultaneously
+    await Promise.all([
+      loadMessages(convId),
+      loadPinnedBanner(convId)
+    ]);
     markConversationRead(convId);
   }
 
@@ -556,40 +573,69 @@
   }
 
   // ── Messages ───────────────────────────────────────────────────────────────
+  function renderMessagesList(msgList) {
+    const container = $('messagesContainer');
+    if (!container) return;
+    container.innerHTML = '';
+    if (!msgList || msgList.length === 0) {
+      container.innerHTML = `
+        <div style="text-align:center;padding:60px 20px;color:var(--comm-steel);">
+          <div style="font-size:2.2rem;margin-bottom:10px;">💬</div>
+          <h3 style="margin:0 0 8px;font-size:1.1rem;color:var(--comm-ink);">Welcome to the conversation</h3>
+          <p style="margin:0;font-size:0.85rem;">This is the start of this channel. Say hello!</p>
+        </div>
+      `;
+      return;
+    }
+
+    let lastDate = '';
+    msgList.forEach(msg => {
+      const dStr = new Date(msg.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      if (dStr !== lastDate) {
+        const pill = document.createElement('div');
+        pill.className = 'comm-date-pill';
+        pill.textContent = dStr;
+        container.appendChild(pill);
+        lastDate = dStr;
+      }
+      appendMessage(msg, false);
+    });
+    scrollToBottom();
+  }
+
   async function loadMessages(convId) {
     const container = $('messagesContainer');
     if (!container) return;
-    container.innerHTML = '<div style="text-align:center;padding:40px;color:var(--comm-steel);">Loading messages…</div>';
+
+    const cacheKey = 'kyk_msgs_' + convId;
+    let hasRenderedCache = false;
+
+    // Instant local cache rendering (0ms response)
+    try {
+      const cached = sessionStorage.getItem(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          messages = parsed;
+          renderMessagesList(messages);
+          hasRenderedCache = true;
+        }
+      }
+    } catch (e) {}
+
+    if (!hasRenderedCache) {
+      container.innerHTML = '<div style="text-align:center;padding:40px;color:var(--comm-steel);">Loading messages…</div>';
+    }
 
     try {
-      messages = await api(`/chat/conversations/${convId}/messages?limit=60`);
-      container.innerHTML = '';
-      if (messages.length === 0) {
-        container.innerHTML = `
-          <div style="text-align:center;padding:60px 20px;color:var(--comm-steel);">
-            <div style="font-size:2.2rem;margin-bottom:10px;">💬</div>
-            <h3 style="margin:0 0 8px;font-size:1.1rem;color:var(--comm-ink);">Welcome to the conversation</h3>
-            <p style="margin:0;font-size:0.85rem;">This is the start of this channel. Say hello!</p>
-          </div>
-        `;
-        return;
-      }
-
-      let lastDate = '';
-      messages.forEach(msg => {
-        const dStr = new Date(msg.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-        if (dStr !== lastDate) {
-          const pill = document.createElement('div');
-          pill.className = 'comm-date-pill';
-          pill.textContent = dStr;
-          container.appendChild(pill);
-          lastDate = dStr;
-        }
-        appendMessage(msg, false);
-      });
-      scrollToBottom();
+      const freshMsgs = await api(`/chat/conversations/${convId}/messages?limit=60`);
+      messages = freshMsgs;
+      try { sessionStorage.setItem(cacheKey, JSON.stringify(freshMsgs)); } catch (e) {}
+      renderMessagesList(messages);
     } catch (err) {
-      container.innerHTML = `<div style="text-align:center;padding:40px;color:var(--comm-red);">${esc(err.message)}</div>`;
+      if (!hasRenderedCache) {
+        container.innerHTML = `<div style="text-align:center;padding:40px;color:var(--comm-red);">${esc(err.message)}</div>`;
+      }
     }
   }
 
