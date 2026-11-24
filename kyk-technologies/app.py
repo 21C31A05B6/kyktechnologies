@@ -1694,7 +1694,7 @@ def admin_delete_job(job_id):
 # ─────────────────────────────────────────── admin: applications
 
 @app.get("/api/admin/applications")
-@role_required("hr_manager")
+@role_required("hr_manager", "recruiter")
 def admin_applications():
     try:
         rows = db.read("applications") or []
@@ -1705,7 +1705,7 @@ def admin_applications():
 
 
 @app.put("/api/admin/applications/<int:row_id>")
-@role_required("hr_manager")
+@role_required("hr_manager", "recruiter")
 def admin_update_application(row_id):
     data   = request.get_json(silent=True) or {}
     status = clean(data.get("status",""), 40)
@@ -1733,7 +1733,7 @@ def admin_update_application(row_id):
 # ─────────────────────────────────────────── admin: talent
 
 @app.get("/api/admin/talent")
-@role_required("hr_manager")
+@role_required("hr_manager", "recruiter")
 def admin_talent():
     try:
         rows = db.read("talent") or []
@@ -1744,7 +1744,7 @@ def admin_talent():
 
 
 @app.put("/api/admin/talent/<int:row_id>")
-@role_required("hr_manager")
+@role_required("hr_manager", "recruiter")
 def admin_update_talent(row_id):
     data  = request.get_json(silent=True) or {}
     stage = clean(data.get("stage",""), 40)
