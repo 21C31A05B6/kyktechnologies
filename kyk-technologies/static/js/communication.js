@@ -164,8 +164,53 @@
   });
 
   function renderCurrentUser() {
-    const avatar = $('userAvatar');
-    if (avatar) avatar.textContent = (currentUser.name || 'U').charAt(0).toUpperCase();
+    if (!currentUser) return;
+    const initial = (currentUser.name || currentUser.email || 'U').trim().charAt(0).toUpperCase();
+
+    // Update avatar text without wiping presence badge
+    const avatarText = $('userAvatarText');
+    if (avatarText) {
+      avatarText.textContent = initial;
+    } else {
+      const avatar = $('userAvatar');
+      if (avatar) {
+        avatar.innerHTML = `<span class="comm-avatar-initial" id="userAvatarText">${esc(initial)}</span><div class="comm-presence-dot online" id="connBadge"></div>`;
+      }
+    }
+
+    // Populate profile popup details
+    const popupAvatar = $('popupAvatarInitial');
+    if (popupAvatar) popupAvatar.textContent = initial;
+
+    const popupName = $('popupUserName');
+    if (popupName) popupName.textContent = currentUser.name || 'User';
+
+    const popupEmail = $('popupUserEmail');
+    if (popupEmail) popupEmail.textContent = currentUser.email || 'user@kyktechnologies.com';
+
+    const popupRole = $('popupUserRole');
+    if (popupRole) popupRole.textContent = (currentUser.role || 'employee').replace(/_/g, ' ');
+
+    const roleHomeMap = {
+      super_admin: 'admin.html',
+      admin: 'admin.html',
+      hr_manager: 'hr-dashboard.html',
+      hr: 'hr-dashboard.html',
+      team_lead: 'team-lead-dashboard.html',
+      manager: 'team-lead-dashboard.html',
+      employee: 'employee-dashboard.html',
+      recruiter: 'recruiter-dashboard.html',
+      content_manager: 'content-dashboard.html',
+      viewer: 'viewer-dashboard.html',
+      client: 'client-portal.html',
+      user: 'user-dashboard.html'
+    };
+    const dest = roleHomeMap[String(currentUser.role || '').toLowerCase()] || 'admin.html';
+    const dashHref = '/' + dest + (gToken ? '?token=' + encodeURIComponent(gToken) : '');
+    const popupDashLink = $('popupDashLink');
+    if (popupDashLink) popupDashLink.href = dashHref;
+    const backLink = $('backToDashLink');
+    if (backLink) backLink.href = dashHref;
   }
 
   // ── Socket.IO Real-Time Engine ─────────────────────────────────────────────
@@ -1284,6 +1329,86 @@
       });
     }
 
+    // ── Rail Navigation Buttons (Chat, Meet, Calendar, Teams, Profile) ────────
+    const railChatBtn = $('railChatBtn');
+    if (railChatBtn) {
+      railChatBtn.addEventListener('click', () => {
+        document.querySelectorAll('.comm-rail-btn').forEach(b => b.classList.remove('active'));
+        railChatBtn.classList.add('active');
+        const sidebar = $('commSidebar');
+        if (sidebar) sidebar.style.display = 'flex';
+        const main = $('commMain');
+        if (main) main.style.display = 'flex';
+      });
+    }
+
+    const railInstantMeetBtn = $('railInstantMeetBtn');
+    if (railInstantMeetBtn) {
+      railInstantMeetBtn.addEventListener('click', () => {
+        startInstantMeeting();
+      });
+    }
+
+    const railScheduleBtn = $('railScheduleBtn');
+    if (railScheduleBtn) {
+      railScheduleBtn.addEventListener('click', () => {
+        openScheduleMeetingModal();
+      });
+    }
+
+    const railDirectoryBtn = $('railDirectoryBtn');
+    if (railDirectoryBtn) {
+      railDirectoryBtn.addEventListener('click', () => {
+        openNewChatModal();
+      });
+    }
+
+    // Profile & Presence Popup Toggle
+    const avatarBtn = $('userAvatar');
+    const profilePopup = $('userProfilePopup');
+    if (avatarBtn && profilePopup) {
+      avatarBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        const isOpen = profilePopup.style.display === 'block';
+        profilePopup.style.display = isOpen ? 'none' : 'block';
+      });
+
+      document.addEventListener('click', e => {
+        if (!profilePopup.contains(e.target) && !avatarBtn.contains(e.target)) {
+          profilePopup.style.display = 'none';
+        }
+      });
+    }
+
+    // Status selection
+    document.querySelectorAll('.comm-presence-option').forEach(opt => {
+      opt.addEventListener('click', () => {
+        document.querySelectorAll('.comm-presence-option').forEach(o => o.classList.remove('active'));
+        opt.classList.add('active');
+        const status = opt.dataset.status || 'online';
+        const connBadge = $('connBadge');
+        if (connBadge) {
+          connBadge.className = 'comm-presence-dot ' + status;
+        }
+        if (socket && socket.connected) {
+          socket.emit('set_custom_presence', { status: status });
+        }
+        if (profilePopup) profilePopup.style.display = 'none';
+      });
+    });
+
+    // Profile Signout
+    const popupSignOutBtn = $('popupSignOutBtn');
+    if (popupSignOutBtn) {
+      popupSignOutBtn.addEventListener('click', () => {
+        if (confirm('Sign out of KYK Connect?')) {
+          localStorage.removeItem(TOKEN_KEY);
+          localStorage.removeItem('kyk_user_token');
+          location.replace('/login.html');
+        }
+      });
+    }
+
     // Check URL parameters for direct meeting link
     const urlParams = new URLSearchParams(location.search);
     const meetParam = urlParams.get('meeting');
@@ -1589,6 +1714,15 @@
 
   // ── Global Window Hook for Toolbar Buttons ─────────────────────────────────
   window.commApp = {
+    startInstantMeeting: startInstantMeeting,
+    openMeetingSession: openMeetingSession,
+    openScheduleMeetingModal: openScheduleMeetingModal,
+    openNewChatModal: openNewChatModal,
+    openNewGroupModal: openNewGroupModal,
+    toggleUserProfileModal: () => {
+      const popup = $('userProfilePopup');
+      if (popup) popup.style.display = popup.style.display === 'block' ? 'none' : 'block';
+    },
     reactToMsg: async (msgId, emoji) => {
       try {
         await api(`/chat/messages/${msgId}/react`, {
@@ -1659,6 +1793,8 @@
     scheduleMeetingSubmit: scheduleMeetingSubmit,
     closeModals: () => {
       document.querySelectorAll('.comm-modal-overlay').forEach(m => m.classList.remove('active'));
+      const popup = $('userProfilePopup');
+      if (popup) popup.style.display = 'none';
     }
   };
 
