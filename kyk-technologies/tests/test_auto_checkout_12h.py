@@ -106,8 +106,8 @@ def test_can_checkin_next_day_after_stale_forgotten_checkout(client):
     db.write("attendance", all_att)
 
     now = _now_local()
-    # Check-in from 15 hours ago with no check-out
-    old_checkin = now - _dt.timedelta(hours=15)
+    # Check-in from yesterday (at least 1 day ago) with no check-out
+    old_checkin = (now - _dt.timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
     old_date = old_checkin.strftime("%Y-%m-%d")
 
     db.insert("attendance", {

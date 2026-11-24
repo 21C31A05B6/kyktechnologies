@@ -295,13 +295,6 @@ def _fetch_from_db(collection, session):
                 return [a.to_dict() for a in apps]
         except Exception:
             pass
-    elif collection == "attendance":
-        try:
-            atts = session.scalars(select(AttendanceRecord).order_by(AttendanceRecord.id)).all()
-            if atts:
-                return [att.to_dict() for att in atts]
-        except Exception:
-            pass
     elif collection == "audit_log":
         try:
             logs = session.scalars(select(AuditLog).order_by(AuditLog.id.desc())).all()
