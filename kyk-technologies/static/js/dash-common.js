@@ -171,6 +171,7 @@ const TAB_META={
   settings:        {icon:'⚙️', label:'Settings'},
   my_profile:      {icon:'🪪', label:'My Profile'},
   communication:   {icon:'💬', label:'Chat & Meetings'},
+  presence:        {icon:'🟢', label:'Live Presence'},
 };
 
 /* Every role's dedicated home page. */
@@ -215,7 +216,8 @@ const HRMS_MODULE_TABS = new Set([
   'lifecycle',
   'reports',
   'audit_log',
-  'communication'
+  'communication',
+  'presence'
 ]);
 
 window.HRMS_ALLOWED_ROLES = window.HRMS_ALLOWED_ROLES || new Set([
@@ -252,7 +254,8 @@ const WORK_DASHBOARD_TABS = new Set([
   'admin_users',
   'my_profile',
   'settings',
-  'communication'
+  'communication',
+  'presence'
 ]);
 
 let currentTab='overview';
@@ -328,6 +331,7 @@ function showDashboard(d){
 function ensureTopBarAndModals(isHrms = false, role = ''){
   const userRole = role || (gAdmin && gAdmin.role) || '';
   const canAccessChat = !['viewer', 'user'].includes(userRole);
+  const canViewPresence = ['super_admin', 'admin', 'hr_manager'].includes(userRole);
   const main=document.querySelector('.main-content');
   if(main && !$('hrmsTopbar')){
     const topbar=document.createElement('header');
@@ -340,6 +344,10 @@ function ensureTopBarAndModals(isHrms = false, role = ''){
         <a href="/communication.html?token=${encodeURIComponent(gToken)}" target="_blank" rel="noopener" class="notif-btn" id="topbarChatBtn" title="Launch Chat & Video Meetings" style="background:rgba(232,98,44,0.12);border:1px solid var(--orange);border-radius:10px;padding:8px 12px;color:var(--orange);cursor:pointer;display:flex;align-items:center;gap:6px;text-decoration:none;font-weight:600;font-size:0.82rem;">
           💬 <span>Connect</span>
         </a>` : '';
+    const presenceBtnHtml = canViewPresence ? `
+        <button type="button" class="notif-btn" id="topbarPresenceBtn" title="Live Online/Offline Presence" style="background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.35);border-radius:10px;padding:8px 12px;color:#22c55e;cursor:pointer;display:flex;align-items:center;gap:6px;font-weight:600;font-size:0.82rem;">
+          🟢 <span>Live Presence</span>
+        </button>` : '';
     topbar.innerHTML=`
       <div style="display:flex;align-items:center;gap:12px;">
         <span style="font-size:1.4rem;">${topIcon}</span>
@@ -350,6 +358,7 @@ function ensureTopBarAndModals(isHrms = false, role = ''){
       </div>
       <div style="display:flex;align-items:center;gap:14px;">
         <span id="topbarClock" style="font-family:monospace;font-size:0.84rem;color:var(--steel-light);"></span>
+        ${presenceBtnHtml}
         ${chatBtnHtml}
         <div style="position:relative;">
           <button type="button" class="notif-btn" id="topbarNotifBtn" title="Announcements & Alerts" style="background:rgba(255,255,255,0.06);border:1px solid var(--glass-border);border-radius:10px;padding:8px 12px;color:var(--ink);cursor:pointer;display:flex;align-items:center;gap:6px;">
@@ -366,6 +375,7 @@ function ensureTopBarAndModals(isHrms = false, role = ''){
       </div>
     `;
     main.insertBefore(topbar,main.firstChild);
+    on('topbarPresenceBtn','click',()=>{ switchTab('presence'); });
     on('topbarNotifBtn','click',()=>{
       const d=$('topbarNotifDrawer');
       if(d) d.style.display=d.style.display==='none'?'block':'none';
@@ -720,6 +730,49 @@ function ensureRolePanels(tabs){
       <div style="height:calc(100vh - 220px);border-radius:14px;overflow:hidden;border:1px solid var(--glass-border);background:var(--bg);">
         <iframe src="/communication.html?token=${encodeURIComponent(gToken)}" style="width:100%;height:100%;border:none;display:block;" title="KYK Communication Platform"></iframe>
       </div>`,
+    presence:`
+      <div class="panel-header-row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <h3 style="margin:0;">🟢 Live Presence Tracker</h3>
+          <span id="presenceOnlineCount" class="badge" style="background:rgba(34,197,94,0.15);color:#22c55e;border:1px solid rgba(34,197,94,0.3);font-size:0.75rem;padding:2px 10px;border-radius:20px;">0 Online</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input id="presenceSearch" placeholder="Search name or role…" style="padding:6px 12px;border-radius:8px;border:1px solid var(--glass-border);background:var(--bg-card);color:var(--text);font-size:0.85rem;width:200px;"/>
+          <button class="btn btn-outline btn-sm" id="presenceRefreshBtn" onclick="loadPresence()">↻ Refresh</button>
+        </div>
+      </div>
+      <div id="presencePermissionNote" style="display:none;padding:10px 14px;margin-bottom:12px;border-radius:10px;background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.3);color:#fbbf24;font-size:0.85rem;">
+        ⚠️ You have <strong>view-only</strong> access. Only Super Admin, Admin, and HR Manager can view full presence details.
+      </div>
+      <table id="presenceTable">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Role</th>
+            <th>Department</th>
+            <th>Status</th>
+            <th>Last Seen</th>
+            <th>Today Active Time</th>
+            <th>Details</th>
+          </tr>
+        </thead>
+        <tbody id="presenceBody">
+          <tr><td colspan="7" style="text-align:center;padding:32px;color:var(--text-muted);">Loading presence data…</td></tr>
+        </tbody>
+      </table>
+      <style>
+        #presenceTable { width:100%; border-collapse:collapse; margin-top:8px; }
+        #presenceTable th { background:var(--bg-card); padding:10px 14px; text-align:left; font-size:0.8rem; color:var(--text-muted); font-weight:600; border-bottom:1px solid var(--glass-border); }
+        #presenceTable td { padding:10px 14px; border-bottom:1px solid rgba(255,255,255,0.05); font-size:0.85rem; vertical-align:middle; }
+        #presenceTable tr:hover td { background:rgba(255,255,255,0.03); }
+        .presence-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; vertical-align:middle; }
+        .presence-dot.online  { background:#22c55e; box-shadow:0 0 6px #22c55e88; animation:presencePulse 2s infinite; }
+        .presence-dot.offline { background:#6b7280; }
+        .presence-status-badge { display:inline-flex; align-items:center; padding:3px 10px; border-radius:20px; font-size:0.78rem; font-weight:600; }
+        .presence-status-badge.online  { background:rgba(34,197,94,0.15); color:#22c55e; border:1px solid rgba(34,197,94,0.3); }
+        .presence-status-badge.offline { background:rgba(107,114,128,0.15); color:#9ca3af; border:1px solid rgba(107,114,128,0.3); }
+        @keyframes presencePulse { 0%,100%{ box-shadow:0 0 4px #22c55e88;} 50%{ box-shadow:0 0 10px #22c55ecc;} }
+      </style>`,
   };
   tabs.forEach(tab=>{
     if(!panels[tab] || $('panel-'+tab)) return;
@@ -779,6 +832,7 @@ function getLoaders(){
     team_attendance:loadTeamAttendance, team_leaves:loadTeamLeaves,
     team_goals:loadTeamGoals, team_reviews:loadTeamReviews,
     team_calendar:loadTeamCalendar, my_goals:loadMyGoals,
+    presence:loadPresence,
   };
   return Object.assign(defaults, window.TAB_LOADER_OVERRIDES||{});
 }
@@ -4318,6 +4372,251 @@ async function submitSelfReview(e, id){
     alert('Self-assessment submitted.');
   }catch(err){ alert(err.message); }
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   PRESENCE HEARTBEAT CLIENT
+   – Sends /api/presence/heartbeat every 30 s when page is visible
+   – Sends offline event on hide/unload via sendBeacon
+   ═══════════════════════════════════════════════════════════════ */
+(function initPresenceHeartbeat(){
+  let _hbInterval = null;
+  let _presenceEnabled = false;
+
+  function _sendBeacon(event){
+    if(!gToken) return;
+    const url = '/api/presence/event';
+    const payload = JSON.stringify({ event, token: gToken });
+    navigator.sendBeacon(url, new Blob([payload], { type:'application/json' }));
+  }
+
+  async function _heartbeat(){
+    if(!gToken || document.hidden) return;
+    try{
+      await fetch('/api/presence/heartbeat', {
+        method:'POST',
+        headers:{'Authorization':'Bearer '+gToken,'Content-Type':'application/json'},
+        body:JSON.stringify({ event:'online' })
+      });
+    }catch(_){}
+  }
+
+  function _startHeartbeat(){
+    if(_presenceEnabled) return;
+    _presenceEnabled = true;
+    _heartbeat();
+    _hbInterval = setInterval(_heartbeat, 30000);
+  }
+
+  function _stopHeartbeat(){
+    if(_hbInterval){ clearInterval(_hbInterval); _hbInterval = null; }
+    _presenceEnabled = false;
+  }
+
+  // Visibility change → go offline when hidden, online when visible
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.hidden){
+      _sendBeacon('screen_off');
+      _stopHeartbeat();
+    } else {
+      _startHeartbeat();
+    }
+  });
+
+  // Page unload → go offline
+  window.addEventListener('beforeunload', ()=>{ _sendBeacon('offline'); });
+  window.addEventListener('pagehide',     ()=>{ _sendBeacon('offline'); });
+
+  // Start when user is known
+  document.addEventListener('DOMContentLoaded', ()=>{
+    // Poll until gToken is available (login may happen after DOM ready)
+    const wait = setInterval(()=>{
+      if(gToken){ clearInterval(wait); _startHeartbeat(); }
+    }, 1000);
+  });
+  // Also hook into showDashboard finishing
+  const _origShowDash = window.showDashboard;
+  if(typeof _origShowDash === 'function'){
+    window.showDashboard = function(d){
+      _origShowDash(d);
+      if(gToken && !_presenceEnabled) _startHeartbeat();
+    };
+  }
+})();
+
+/* ═══════════════════════════════════════════════════════════════
+   LIVE PRESENCE PANEL
+   Loaded when the user navigates to the 'presence' tab.
+   Roles that can VIEW:  super_admin, admin, hr_manager
+   All others           → redirected / shown permission note only
+   ═══════════════════════════════════════════════════════════════ */
+const PRESENCE_VIEW_ROLES = new Set(['super_admin','admin','hr_manager']);
+
+let _presenceAutoRefresh = null;
+
+async function loadPresence(){
+  const tbody  = $('presenceBody');
+  const badge  = $('presenceOnlineCount');
+  const note   = $('presencePermissionNote');
+  if(!tbody) return;
+
+  // Role gate on the client (backend also enforces)
+  const myRole = gAdmin && gAdmin.role;
+  if(!PRESENCE_VIEW_ROLES.has(myRole)){
+    if(note) note.style.display = 'block';
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:32px;color:#fbbf24;">
+      ⚠️ Access restricted. Only Super Admin, Admin, and HR Manager can view presence data.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-muted);">Loading…</td></tr>`;
+  try{
+    const data = await api('/admin/presence');
+    const users = data.users || [];
+    const search = ($('presenceSearch')||{value:''}).value.toLowerCase();
+    const filtered = search ? users.filter(u=>
+      (u.name||'').toLowerCase().includes(search) ||
+      (u.role||'').toLowerCase().includes(search) ||
+      (u.department||'').toLowerCase().includes(search)
+    ) : users;
+
+    const online = filtered.filter(u=>u.status==='online').length;
+    if(badge) badge.textContent = `${online} Online`;
+
+    if(!filtered.length){
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-muted);">No users found.</td></tr>`;
+      return;
+    }
+
+    // Sort: online first, then by name
+    filtered.sort((a,b)=>{
+      if(a.status===b.status) return (a.name||'').localeCompare(b.name||'');
+      return a.status==='online' ? -1 : 1;
+    });
+
+    tbody.innerHTML = filtered.map(u=>{
+      const isOnline  = u.status === 'online';
+      const statusCls = isOnline ? 'online' : 'offline';
+      const statusTxt = isOnline ? '● Online' : '● Offline';
+      const lastSeen  = u.lastSeen ? _fmtPresenceTime(u.lastSeen) : '—';
+      const activeMin = u.todayActiveSeconds ? Math.round(u.todayActiveSeconds/60) : 0;
+      const activeStr = activeMin >= 60
+        ? `${Math.floor(activeMin/60)}h ${activeMin%60}m`
+        : (activeMin > 0 ? `${activeMin}m` : '—');
+      const roleLabel = (u.role||'').replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
+      return `<tr>
+        <td><strong>${esc(u.name||u.email||'Unknown')}</strong></td>
+        <td><span class="badge" style="font-size:0.75rem;">${esc(roleLabel)}</span></td>
+        <td style="color:var(--text-muted);">${esc(u.department||'—')}</td>
+        <td><span class="presence-status-badge ${statusCls}"><span class="presence-dot ${statusCls}"></span>${statusTxt}</span></td>
+        <td style="color:var(--text-muted);font-size:0.8rem;">${lastSeen}</td>
+        <td style="color:var(--text-muted);">${activeStr}</td>
+        <td><button class="btn btn-outline btn-sm" onclick="openPresenceLog(${u.adminId||u.id},'${esc(u.name||u.email)}')">View Log</button></td>
+      </tr>`;
+    }).join('');
+
+  }catch(err){
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:#ef4444;">Error: ${esc(err.message)}</td></tr>`;
+  }
+}
+
+function _fmtPresenceTime(iso){
+  if(!iso) return '—';
+  const d = new Date(iso);
+  if(isNaN(d)) return iso;
+  const now  = new Date();
+  const diff = Math.floor((now - d) / 1000);
+  if(diff < 60)  return 'Just now';
+  if(diff < 3600) return `${Math.floor(diff/60)}m ago`;
+  if(diff < 86400) return `${Math.floor(diff/3600)}h ago`;
+  return d.toLocaleDateString('en-IN',{day:'numeric',month:'short'}) + ' ' +
+         d.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});
+}
+
+async function openPresenceLog(userId, name){
+  if(!userId) return;
+  const today = new Date().toISOString().slice(0,10);
+  openHrmsModal(`📋 Activity Log — ${esc(name)}`, `
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;">
+      <label style="font-size:0.85rem;color:var(--text-muted);">Date:</label>
+      <input type="date" id="presenceLogDate" value="${today}" max="${today}"
+        style="padding:5px 10px;border-radius:8px;border:1px solid var(--glass-border);background:var(--bg-card);color:var(--text);"
+        onchange="fetchPresenceLog(${userId},'${esc(name)}')"/>
+      <button class="btn btn-outline btn-sm" onclick="fetchPresenceLog(${userId},'${esc(name)}')">Load</button>
+    </div>
+    <div id="presenceLogContent" style="max-height:420px;overflow-y:auto;">
+      <div style="text-align:center;padding:24px;color:var(--text-muted);">Loading…</div>
+    </div>
+  `, true);
+  setTimeout(()=>fetchPresenceLog(userId, name), 100);
+}
+
+async function fetchPresenceLog(userId, name){
+  const dateEl = $('presenceLogDate');
+  const content = $('presenceLogContent');
+  if(!content) return;
+  const date = dateEl ? dateEl.value : new Date().toISOString().slice(0,10);
+  content.innerHTML = `<div style="text-align:center;padding:24px;color:var(--text-muted);">Loading…</div>`;
+  try{
+    const data = await api(`/admin/presence/${userId}/log?date=${date}`);
+    const logs = data.logs || [];
+    const totalSec = data.totalActiveSeconds || 0;
+    const totalStr = totalSec >= 60
+      ? `${Math.floor(totalSec/3600)}h ${Math.floor((totalSec%3600)/60)}m`
+      : (totalSec > 0 ? `${totalSec}s` : '0m');
+
+    if(!logs.length){
+      content.innerHTML = `<div style="text-align:center;padding:32px;color:var(--text-muted);">No activity recorded for ${date}.</div>`;
+      return;
+    }
+
+    const timeline = logs.map(log=>{
+      const isOn = log.event === 'online';
+      const isOff = log.event === 'offline' || log.event === 'screen_off';
+      const dot   = isOn ? '#22c55e' : (isOff ? '#ef4444' : '#f59e0b');
+      const icon  = isOn ? '🟢' : (log.event==='screen_off' ? '🖥️' : '🔴');
+      const ts    = log.timestamp ? new Date(log.timestamp).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '—';
+      const label = isOn ? 'Came Online' : (log.event==='screen_off' ? 'Screen Off / Idle' : 'Went Offline');
+      const dur   = log.sessionDurationSeconds
+        ? ` <span style="color:var(--text-muted);font-size:0.78rem;">(session: ${Math.round(log.sessionDurationSeconds/60)}m)</span>`
+        : '';
+      return `<div style="display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.05);">
+        <div style="margin-top:3px;font-size:1.1rem;">${icon}</div>
+        <div>
+          <div style="font-weight:600;font-size:0.88rem;color:${dot};">${label}${dur}</div>
+          <div style="font-size:0.8rem;color:var(--text-muted);">${ts}</div>
+        </div>
+      </div>`;
+    }).join('');
+
+    content.innerHTML = `
+      <div style="margin-bottom:14px;padding:10px 14px;border-radius:10px;background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.2);">
+        <span style="color:#22c55e;font-weight:700;">Total Active Today: ${totalStr}</span>
+        <span style="color:var(--text-muted);font-size:0.8rem;margin-left:12px;">${logs.length} events</span>
+      </div>
+      <div>${timeline}</div>`;
+  }catch(err){
+    if(content) content.innerHTML = `<div style="text-align:center;padding:24px;color:#ef4444;">Error: ${esc(err.message)}</div>`;
+  }
+}
+
+// Auto-refresh presence every 30s when that tab is active
+document.addEventListener('DOMContentLoaded', ()=>{
+  document.addEventListener('click', e=>{
+    const btn = e.target.closest('[data-tab]');
+    if(btn && btn.dataset.tab === 'presence'){
+      clearInterval(_presenceAutoRefresh);
+      loadPresence();
+      _presenceAutoRefresh = setInterval(loadPresence, 30000);
+    } else if(btn && btn.dataset.tab && btn.dataset.tab !== 'presence'){
+      clearInterval(_presenceAutoRefresh);
+    }
+  });
+});
+
+// Hook search input live-filter
+document.addEventListener('input', e=>{
+  if(e.target && e.target.id === 'presenceSearch') loadPresence();
+});
 
 /* ── Punch Correction Modal Helper ── */
 function openCorrectionModal(){
