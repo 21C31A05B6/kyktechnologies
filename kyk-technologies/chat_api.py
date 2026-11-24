@@ -469,14 +469,27 @@ def register_chat_routes(app, socketio, deps):
                 ).all()
                 for cid, p_user in peer_rows:
                     if p_user:
-                        is_online = p_user.id in _online_users and len(_online_users[p_user.id]["sids"]) > 0
+                        u_pres = _online_users.get(p_user.id, {})
+                        is_online = p_user.id in _online_users and len(u_pres.get("sids", set())) > 0 and u_pres.get("status") != "offline"
+                        last_seen_val = u_pres.get("last_seen")
+                        if not last_seen_val and p_user.last_login_at:
+                            last_seen_val = p_user.last_login_at.isoformat()
+                        elif not last_seen_val and p_user.updated_at:
+                            last_seen_val = p_user.updated_at.isoformat()
+                        elif not last_seen_val and p_user.created_at:
+                            last_seen_val = p_user.created_at.isoformat()
+
+                        last_offline_val = u_pres.get("last_offline") or (last_seen_val if not is_online else None)
+
                         peer_map[cid] = {
                             "id": p_user.id,
                             "name": p_user.name,
                             "email": p_user.email,
                             "role": p_user.role,
                             "isOnline": is_online,
-                            "status": _online_users.get(p_user.id, {}).get("status", "offline" if not is_online else "online"),
+                            "status": u_pres.get("status", "online" if is_online else "offline"),
+                            "lastSeen": last_seen_val,
+                            "lastOffline": last_offline_val,
                         }
 
             # 4. Instant In-Memory Assembly (0 additional SQL queries)
@@ -1367,14 +1380,27 @@ def register_chat_routes(app, socketio, deps):
                 for u in users:
                     if u.id == user_id or _norm_role(u.role) in DISALLOWED_CHAT_ROLES:
                         continue
-                    is_online = u.id in _online_users and len(_online_users[u.id]["sids"]) > 0
+                    u_pres = _online_users.get(u.id, {})
+                    is_online = u.id in _online_users and len(u_pres.get("sids", set())) > 0 and u_pres.get("status") != "offline"
+                    last_seen_val = u_pres.get("last_seen")
+                    if not last_seen_val and u.last_login_at:
+                        last_seen_val = u.last_login_at.isoformat()
+                    elif not last_seen_val and u.updated_at:
+                        last_seen_val = u.updated_at.isoformat()
+                    elif not last_seen_val and u.created_at:
+                        last_seen_val = u.created_at.isoformat()
+
+                    last_offline_val = u_pres.get("last_offline") or (last_seen_val if not is_online else None)
+
                     directory.append({
                         "id": u.id,
                         "name": u.name,
                         "email": u.email,
                         "role": u.role,
                         "isOnline": is_online,
-                        "status": _online_users.get(u.id, {}).get("status", "offline" if not is_online else "online"),
+                        "status": u_pres.get("status", "online" if is_online else "offline"),
+                        "lastSeen": last_seen_val,
+                        "lastOffline": last_offline_val,
                     })
         except Exception:
             raw_users = db.read("admins") or []
@@ -1393,14 +1419,19 @@ def register_chat_routes(app, socketio, deps):
                 if user_role != "client" and (r == "client" or r in DISALLOWED_CHAT_ROLES):
                     continue
                 uid = u.get("id")
-                is_online = uid in _online_users and len(_online_users[uid]["sids"]) > 0
+                u_pres = _online_users.get(uid, {})
+                is_online = uid in _online_users and len(u_pres.get("sids", set())) > 0 and u_pres.get("status") != "offline"
+                last_seen_val = u_pres.get("last_seen") or u.get("last_login_at") or u.get("updated_at") or u.get("created_at")
+                last_offline_val = u_pres.get("last_offline") or (last_seen_val if not is_online else None)
                 directory.append({
                     "id": uid,
                     "name": u.get("name", "User"),
                     "email": u.get("email", ""),
                     "role": r,
                     "isOnline": is_online,
-                    "status": _online_users.get(uid, {}).get("status", "offline" if not is_online else "online"),
+                    "status": u_pres.get("status", "online" if is_online else "offline"),
+                    "lastSeen": last_seen_val,
+                    "lastOffline": last_offline_val,
                 })
 
         return jsonify(directory)
@@ -1813,6 +1844,7 @@ def register_chat_routes(app, socketio, deps):
         if is_staff:
             join_room("staff_presence")
 
+        now_str = _now_utc().isoformat()
         if user_id not in _online_users:
             _online_users[user_id] = {
                 "sids": set(),
@@ -1823,10 +1855,12 @@ def register_chat_routes(app, socketio, deps):
                     "role": user.get("role", "employee"),
                 },
                 "status": "online",
-                "last_seen": _now_utc().isoformat(),
+                "last_seen": now_str,
+                "last_offline": None,
             }
         _online_users[user_id]["sids"].add(sid)
         _online_users[user_id]["status"] = "online"
+        _online_users[user_id]["last_seen"] = now_str
 
         join_room(f"user_{user_id}")
 
@@ -1835,13 +1869,25 @@ def register_chat_routes(app, socketio, deps):
             emit("user_presence_update", {
                 "userId": user_id,
                 "status": "online",
-                "lastSeen": _now_utc().isoformat(),
+                "lastSeen": now_str,
+                "lastOffline": _online_users[user_id].get("last_offline"),
             }, room="staff_presence")
 
-        # Send initial self state & online users
+        # Build presence map for all known users
+        presence_map = {}
+        for uid, d in _online_users.items():
+            presence_map[str(uid)] = {
+                "status": d.get("status", "offline"),
+                "isOnline": len(d.get("sids", set())) > 0 and d.get("status") != "offline",
+                "lastSeen": d.get("last_seen"),
+                "lastOffline": d.get("last_offline"),
+            }
+
+        # Send initial self state, online users & presence dictionary
         emit("connected_ready", {
             "userId": user_id,
-            "onlineUserIds": [uid for uid, d in _online_users.items() if len(d["sids"]) > 0],
+            "onlineUserIds": [uid for uid, d in _online_users.items() if len(d["sids"]) > 0 and d.get("status") != "offline"],
+            "presenceMap": presence_map,
         })
 
     @socketio.on("disconnect")
@@ -1864,12 +1910,54 @@ def register_chat_routes(app, socketio, deps):
                 now_str = _now_utc().isoformat()
                 _online_users[user_id]["status"] = "offline"
                 _online_users[user_id]["last_seen"] = now_str
+                _online_users[user_id]["last_offline"] = now_str
+
+                # Persist offline timestamp to User table
+                try:
+                    with _get_session() as session:
+                        db_user = session.get(User, user_id)
+                        if db_user:
+                            db_user.last_login_at = datetime.now(timezone.utc)
+                            session.commit()
+                except Exception:
+                    pass
 
                 emit("user_presence_update", {
                     "userId": user_id,
                     "status": "offline",
                     "lastSeen": now_str,
+                    "lastOffline": now_str,
                 }, room="staff_presence")
+
+    @socketio.on("set_custom_presence")
+    def on_set_custom_presence(data):
+        sid = request.sid
+        user_id = _sid_to_user.get(sid)
+        if not user_id or not isinstance(data, dict):
+            return
+        status = data.get("status", "online")
+        if status not in ("online", "busy", "away", "offline"):
+            status = "online"
+        now_str = _now_utc().isoformat()
+        if user_id in _online_users:
+            _online_users[user_id]["status"] = status
+            _online_users[user_id]["last_seen"] = now_str
+            if status == "offline":
+                _online_users[user_id]["last_offline"] = now_str
+        else:
+            _online_users[user_id] = {
+                "sids": {sid},
+                "status": status,
+                "last_seen": now_str,
+                "last_offline": now_str if status == "offline" else None,
+            }
+
+        emit("user_presence_update", {
+            "userId": user_id,
+            "status": status,
+            "lastSeen": now_str,
+            "lastOffline": now_str if status == "offline" else None,
+        }, room="staff_presence")
 
     @socketio.on("join_conversation")
     def on_join_conversation(data):

@@ -45,6 +45,10 @@
   let messages = [];
   let currentFilter = 'all';
   let onlineUserIds = new Set();
+  let userPresenceMap = new Map(); // userId -> { isOnline, status, lastSeen, lastOffline }
+  let myPresenceStatus = 'online';
+  let myLastOfflineTime = null;
+  try { myLastOfflineTime = localStorage.getItem('kyk_last_offline_time') || null; } catch (_) {}
   let replyingTo = null;
   let pendingAttachments = [];
   let typingTimeout = null;
@@ -69,6 +73,50 @@
   // ── DOM Helpers ────────────────────────────────────────────────────────────
   const $ = id => document.getElementById(id);
   const esc = str => String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  function formatFullDate(isoStr) {
+    if (!isoStr) return '';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString([], {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    }) + ' at ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function formatLastSeen(isoStr) {
+    if (!isoStr) return 'Recently';
+    const date = new Date(isoStr);
+    if (isNaN(date.getTime())) return 'Recently';
+
+    const now = new Date();
+    const diffMs = now.getTime() - date.getTime();
+    if (diffMs < 60000 && diffMs >= -5000) {
+      return 'just now';
+    }
+
+    const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const isToday = date.toDateString() === now.toDateString();
+    if (isToday) {
+      return `today at ${timeStr}`;
+    }
+
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    const isYesterday = date.toDateString() === yesterday.toDateString();
+    if (isYesterday) {
+      return `yesterday at ${timeStr}`;
+    }
+
+    const isThisYear = date.getFullYear() === now.getFullYear();
+    const dateOptions = isThisYear
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' };
+    const dateStr = date.toLocaleDateString([], dateOptions);
+
+    return `${dateStr} at ${timeStr}`;
+  }
 
   async function api(path, opts = {}) {
     const res = await fetch('/api' + path, {
@@ -191,6 +239,8 @@
     const popupRole = $('popupUserRole');
     if (popupRole) popupRole.textContent = (currentUser.role || 'employee').replace(/_/g, ' ');
 
+    updateUserPresenceStatusUI();
+
     const roleHomeMap = {
       super_admin: 'admin.html',
       admin: 'admin.html',
@@ -211,6 +261,59 @@
     if (popupDashLink) popupDashLink.href = dashHref;
     const backLink = $('backToDashLink');
     if (backLink) backLink.href = dashHref;
+  }
+
+  function updateUserPresenceStatusUI() {
+    const statusBadge = $('popupUserPresenceStatus');
+    if (statusBadge) {
+      if (myPresenceStatus === 'online') {
+        statusBadge.textContent = 'Active Now';
+        statusBadge.className = 'comm-presence-status-badge';
+      } else if (myPresenceStatus === 'busy') {
+        statusBadge.textContent = 'Busy';
+        statusBadge.className = 'comm-presence-status-badge busy';
+      } else if (myPresenceStatus === 'away') {
+        statusBadge.textContent = 'Away';
+        statusBadge.className = 'comm-presence-status-badge away';
+      } else {
+        statusBadge.textContent = 'Offline';
+        statusBadge.className = 'comm-presence-status-badge offline';
+      }
+    }
+
+    const offlineText = $('popupLastOfflineText');
+    if (offlineText) {
+      if (myPresenceStatus === 'offline' && myLastOfflineTime) {
+        offlineText.style.display = 'block';
+        offlineText.innerHTML = `<strong>Status: Offline</strong><br/>Gone offline ${esc(formatLastSeen(myLastOfflineTime))} (${esc(formatFullDate(myLastOfflineTime))})`;
+      } else {
+        offlineText.style.display = 'none';
+      }
+    }
+  }
+
+  function setMyPresence(status) {
+    myPresenceStatus = status;
+    const nowIso = new Date().toISOString();
+    if (status === 'offline') {
+      myLastOfflineTime = nowIso;
+      try { localStorage.setItem('kyk_last_offline_time', nowIso); } catch (_) {}
+    } else {
+      myLastOfflineTime = null;
+      try { localStorage.removeItem('kyk_last_offline_time'); } catch (_) {}
+    }
+
+    const connBadge = $('connBadge');
+    if (connBadge) {
+      connBadge.className = 'comm-presence-dot ' + (status === 'offline' ? 'busy' : status);
+      connBadge.title = status === 'offline' ? 'Offline' : (status === 'busy' ? 'Busy' : (status === 'away' ? 'Away' : 'Available'));
+    }
+
+    updateUserPresenceStatusUI();
+
+    if (socket && socket.connected) {
+      socket.emit('set_custom_presence', { status: status });
+    }
   }
 
   // ── Socket.IO Real-Time Engine ─────────────────────────────────────────────
@@ -289,17 +392,60 @@
     socket.on('connected_ready', data => {
       if (data.onlineUserIds) {
         onlineUserIds = new Set(data.onlineUserIds);
-        updatePresenceIndicators();
+      }
+      if (data.presenceMap) {
+        Object.entries(data.presenceMap).forEach(([uidStr, pres]) => {
+          const uid = parseInt(uidStr, 10);
+          userPresenceMap.set(uid, {
+            status: pres.status,
+            isOnline: Boolean(pres.isOnline),
+            lastSeen: pres.lastSeen,
+            lastOffline: pres.lastOffline
+          });
+        });
+      }
+      updatePresenceIndicators();
+      if (currentConvId) {
+        const conv = conversations.find(c => c.id === currentConvId);
+        if (conv) renderChatHeader(conv);
       }
     });
 
     socket.on('user_presence_update', data => {
-      if (data.status === 'online') {
-        onlineUserIds.add(data.userId);
+      const uid = parseInt(data.userId, 10);
+      const isOnline = data.status === 'online';
+      if (isOnline) {
+        onlineUserIds.add(uid);
       } else {
-        onlineUserIds.delete(data.userId);
+        onlineUserIds.delete(uid);
       }
+
+      userPresenceMap.set(uid, {
+        status: data.status,
+        isOnline: isOnline,
+        lastSeen: data.lastSeen || new Date().toISOString(),
+        lastOffline: data.lastOffline || (data.status === 'offline' ? (data.lastSeen || new Date().toISOString()) : null)
+      });
+
+      // Update peer reference in conversation
+      conversations.forEach(c => {
+        if (c.type === 'direct' && c.peer && c.peer.id === uid) {
+          c.peer.isOnline = isOnline;
+          c.peer.status = data.status;
+          if (data.lastSeen) c.peer.lastSeen = data.lastSeen;
+          if (data.lastOffline) c.peer.lastOffline = data.lastOffline;
+        }
+      });
+
       updatePresenceIndicators();
+
+      // Refresh currently open conversation header if it's this peer
+      if (currentConvId) {
+        const conv = conversations.find(c => c.id === currentConvId);
+        if (conv && conv.type === 'direct' && conv.peer && conv.peer.id === uid) {
+          renderChatHeader(conv);
+        }
+      }
     });
 
     socket.on('new_message', msg => {
@@ -410,10 +556,28 @@
       const uid = parseInt(el.dataset.userId, 10);
       const dot = el.querySelector('.comm-presence-dot');
       if (dot) {
-        if (onlineUserIds.has(uid)) {
-          dot.className = 'comm-presence-dot online';
-        } else {
-          dot.className = 'comm-presence-dot';
+        const pres = userPresenceMap.get(uid);
+        const isOnline = pres ? (pres.isOnline && pres.status !== 'offline') : onlineUserIds.has(uid);
+        dot.className = 'comm-presence-dot ' + (isOnline ? 'online' : '');
+      }
+    });
+
+    // Update conversation sidebar items dynamically
+    conversations.forEach(conv => {
+      if (conv.type === 'direct' && conv.peer) {
+        const item = $(`conv-item-${conv.id}`);
+        if (item) {
+          const pres = userPresenceMap.get(conv.peer.id);
+          const isPeerOnline = pres ? (pres.isOnline && pres.status !== 'offline') : (onlineUserIds.has(conv.peer.id) || Boolean(conv.peer.isOnline));
+          const dot = item.querySelector('.comm-presence-dot');
+          if (dot) dot.className = 'comm-presence-dot ' + (isPeerOnline ? 'online' : '');
+          const statusLine = item.querySelector('.comm-conv-status-line');
+          if (statusLine) {
+            const peerLastSeen = (pres && pres.lastSeen) || conv.peer.lastSeen;
+            const peerLastOffline = (pres && pres.lastOffline) || conv.peer.lastOffline;
+            statusLine.className = 'comm-conv-status-line ' + (isPeerOnline ? 'online' : 'offline');
+            statusLine.textContent = isPeerOnline ? '● Active now' : ('○ Last seen ' + formatLastSeen(peerLastOffline || peerLastSeen));
+          }
         }
       }
     });
@@ -436,6 +600,21 @@
     try {
       const freshConvs = await api('/chat/conversations');
       conversations = freshConvs;
+      if (freshConvs && Array.isArray(freshConvs)) {
+        freshConvs.forEach(c => {
+          if (c.type === 'direct' && c.peer) {
+            userPresenceMap.set(c.peer.id, {
+              isOnline: Boolean(c.peer.isOnline),
+              status: c.peer.status || (c.peer.isOnline ? 'online' : 'offline'),
+              lastSeen: c.peer.lastSeen,
+              lastOffline: c.peer.lastOffline
+            });
+            if (c.peer.isOnline) {
+              onlineUserIds.add(c.peer.id);
+            }
+          }
+        });
+      }
       try { sessionStorage.setItem('kyk_conversations_cache', JSON.stringify(freshConvs)); } catch (e) {}
       renderConversationsList();
       if (!currentConvId && conversations.length > 0) {
@@ -475,7 +654,15 @@
       const isAnnounce = conv.isAnnouncement || conv.type === 'announcement';
       const avatarClass = isDirect ? 'direct' : (isAnnounce ? 'announcement' : 'department');
 
-      const isPeerOnline = isDirect && conv.peer && onlineUserIds.has(conv.peer.id);
+      let isPeerOnline = false;
+      let peerLastSeen = null;
+      let peerLastOffline = null;
+      if (isDirect && conv.peer) {
+        const pres = userPresenceMap.get(conv.peer.id);
+        isPeerOnline = pres ? (pres.isOnline && pres.status !== 'offline') : (onlineUserIds.has(conv.peer.id) || Boolean(conv.peer.isOnline));
+        peerLastSeen = (pres && pres.lastSeen) || conv.peer.lastSeen;
+        peerLastOffline = (pres && pres.lastOffline) || conv.peer.lastOffline;
+      }
       const presenceClass = isPeerOnline ? 'online' : '';
 
       const lastSnippet = conv.lastMessage
@@ -483,6 +670,12 @@
         : 'No messages yet';
 
       const timeStr = conv.lastMessage ? formatShortTime(conv.lastMessage.createdAt) : '';
+
+      const statusLineHtml = isDirect ? `
+        <div class="comm-conv-status-line ${isPeerOnline ? 'online' : 'offline'}">
+          ${isPeerOnline ? '● Active now' : '○ Last seen ' + esc(formatLastSeen(peerLastOffline || peerLastSeen))}
+        </div>
+      ` : '';
 
       item.innerHTML = `
         <div class="comm-conv-avatar ${avatarClass}">
@@ -498,6 +691,7 @@
             <span>${lastSnippet}</span>
             ${conv.unreadCount > 0 ? `<span class="comm-unread-badge">${conv.unreadCount}</span>` : ''}
           </div>
+          ${statusLineHtml}
         </div>
       `;
       list.appendChild(item);
@@ -563,11 +757,26 @@
 
     if (subEl) {
       if (conv.type === 'direct' && conv.peer) {
-        const isOnline = onlineUserIds.has(conv.peer.id);
+        const pres = userPresenceMap.get(conv.peer.id);
+        const isOnline = pres ? (pres.isOnline && pres.status !== 'offline') : (onlineUserIds.has(conv.peer.id) || Boolean(conv.peer.isOnline));
+        const statusStr = pres?.status || (isOnline ? 'online' : 'offline');
+        const offlineTime = (pres && (pres.lastOffline || pres.lastSeen)) || conv.peer.lastOffline || conv.peer.lastSeen;
+
+        let presencePill = '';
+        if (isOnline && statusStr === 'busy') {
+          presencePill = `<span class="comm-header-presence-pill online" style="color:var(--comm-red);background:rgba(239,68,68,0.1);"><span class="comm-presence-indicator-dot" style="background:var(--comm-red);"></span> Busy &bull; In Meeting</span>`;
+        } else if (isOnline && statusStr === 'away') {
+          presencePill = `<span class="comm-header-presence-pill online" style="color:#f59e0b;background:rgba(245,158,11,0.1);"><span class="comm-presence-indicator-dot" style="background:#f59e0b;"></span> Away</span>`;
+        } else if (isOnline) {
+          presencePill = `<span class="comm-header-presence-pill online"><span class="comm-presence-indicator-dot" style="background:var(--comm-green);"></span> Active Now</span>`;
+        } else {
+          presencePill = `<span class="comm-header-presence-pill offline" title="Offline since ${esc(formatFullDate(offlineTime))}"><span class="comm-presence-indicator-dot" style="background:var(--comm-steel-dark);"></span> Offline &bull; Last seen ${esc(formatLastSeen(offlineTime))}</span>`;
+        }
+
         subEl.innerHTML = `
           <span class="comm-role-badge">${esc(conv.peer.role || 'Employee')}</span>
           <span>&bull;</span>
-          <span style="color:${isOnline ? 'var(--comm-green)' : 'var(--comm-steel)'}">${isOnline ? 'Active Now' : 'Offline'}</span>
+          ${presencePill}
           <span>&bull;</span>
           <span>${esc(conv.peer.email || '')}</span>
         `;
@@ -1386,13 +1595,7 @@
         document.querySelectorAll('.comm-presence-option').forEach(o => o.classList.remove('active'));
         opt.classList.add('active');
         const status = opt.dataset.status || 'online';
-        const connBadge = $('connBadge');
-        if (connBadge) {
-          connBadge.className = 'comm-presence-dot ' + status;
-        }
-        if (socket && socket.connected) {
-          socket.emit('set_custom_presence', { status: status });
-        }
+        setMyPresence(status);
         if (profilePopup) profilePopup.style.display = 'none';
       });
     });
@@ -1495,23 +1698,44 @@
       users = (users || []).filter(u => u && !['viewer', 'user'].includes(String(u.role || '').toLowerCase().trim()));
       dirList.innerHTML = '';
       users.forEach(u => {
-        const isOnline = onlineUserIds.has(u.id);
+        userPresenceMap.set(u.id, {
+          isOnline: Boolean(u.isOnline),
+          status: u.status || (u.isOnline ? 'online' : 'offline'),
+          lastSeen: u.lastSeen,
+          lastOffline: u.lastOffline
+        });
+        const pres = userPresenceMap.get(u.id);
+        const isOnline = pres ? (pres.isOnline && pres.status !== 'offline') : (onlineUserIds.has(u.id) || Boolean(u.isOnline));
+        const offlineTime = (pres && (pres.lastOffline || pres.lastSeen)) || u.lastOffline || u.lastSeen;
         const name = (u.name || u.email || 'User').trim();
         const initial = name.charAt(0).toUpperCase() || 'U';
         const role = (u.role || 'employee').replace(/_/g, ' ');
         const item = document.createElement('div');
-        item.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:10px;border-bottom:1px solid var(--comm-border);cursor:pointer;border-radius:8px;';
+        item.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid var(--comm-border);cursor:pointer;border-radius:8px;transition:background 0.15s;';
+        item.onmouseenter = () => item.style.background = 'rgba(255,255,255,0.04)';
+        item.onmouseleave = () => item.style.background = 'transparent';
+
+        const statusLabel = isOnline
+          ? `<span style="color:var(--comm-green);font-weight:500;">● Active now</span>`
+          : `<span style="color:var(--comm-steel);">○ Last seen ${esc(formatLastSeen(offlineTime))}</span>`;
+
         item.innerHTML = `
-          <div style="display:flex;align-items:center;gap:10px;">
-            <div class="comm-conv-avatar direct" style="width:34px;height:34px;font-size:0.85rem;">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div class="comm-conv-avatar direct" style="width:36px;height:36px;font-size:0.88rem;position:relative;">
               ${esc(initial)}
+              <div class="comm-presence-dot ${isOnline ? 'online' : ''}" style="bottom:-2px;right:-2px;"></div>
             </div>
             <div>
-              <div style="font-weight:600;font-size:0.88rem;">${esc(name)}</div>
-              <div style="font-size:0.72rem;color:var(--comm-steel);">${esc(role)} &bull; ${esc(u.email || '')}</div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span style="font-weight:600;font-size:0.88rem;">${esc(name)}</span>
+                <span class="comm-role-badge" style="font-size:0.62rem;padding:1px 5px;margin-top:0;">${esc(role)}</span>
+              </div>
+              <div style="font-size:0.75rem;margin-top:2px;">
+                ${statusLabel} &bull; <span style="color:var(--comm-steel-dark);">${esc(u.email || '')}</span>
+              </div>
             </div>
           </div>
-          <span class="comm-presence-dot ${isOnline ? 'online' : ''}" style="position:static;"></span>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="var(--comm-steel)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
         `;
         item.addEventListener('click', async () => {
           modal.classList.remove('active');

@@ -309,6 +309,80 @@
   margin-top: 4px;
 }
 
+.comm-presence-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--comm-green);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  margin-top: 4px;
+}
+
+.comm-presence-status-badge.offline {
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--comm-steel);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+.comm-presence-status-badge.away {
+  background: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.comm-presence-status-badge.busy {
+  background: rgba(239, 68, 68, 0.15);
+  color: var(--comm-red);
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+.comm-conv-status-line {
+  font-size: 0.72rem;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.comm-conv-status-line.online {
+  color: var(--comm-green);
+  font-weight: 500;
+}
+
+.comm-conv-status-line.offline {
+  color: var(--comm-steel-dark);
+}
+
+.comm-header-presence-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  border-radius: 6px;
+  padding: 1px 6px;
+  transition: all 0.2s ease;
+}
+
+.comm-header-presence-pill.online {
+  color: var(--comm-green);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.comm-header-presence-pill.offline {
+  color: var(--comm-steel);
+  background: rgba(255, 255, 255, 0.04);
+}
+
 .comm-profile-section-title {
   font-size: 0.72rem;
   font-weight: 700;

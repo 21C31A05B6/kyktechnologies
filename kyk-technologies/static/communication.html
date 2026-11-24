@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" />
   <link rel="stylesheet" href="/css/style.css?v=20261026-cursor-v8" />
   <link rel="stylesheet" href="/css/dashboard.css?v=20261124-v34" />
-  <link rel="stylesheet" href="/css/communication.css?v=20261124-teams-v36" />
+  <link rel="stylesheet" href="/css/communication.css?v=20261124-lastseen-v37" />
 <link rel="stylesheet" href="/css/responsive.css?v=20261102-v2" />
 </head>
 <body style="margin:0;padding:0;background:var(--comm-bg);overflow:hidden;">
@@ -80,7 +80,10 @@
           <div class="comm-profile-info">
             <div class="comm-profile-name" id="popupUserName">User</div>
             <div class="comm-profile-email" id="popupUserEmail">user@kyktechnologies.com</div>
-            <span class="comm-role-badge" id="popupUserRole">Employee</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
+              <span class="comm-role-badge" id="popupUserRole">Employee</span>
+              <span class="comm-presence-status-badge" id="popupUserPresenceStatus">Active Now</span>
+            </div>
           </div>
         </div>
 
@@ -88,7 +91,7 @@
         <div class="comm-presence-picker">
           <button type="button" class="comm-presence-option active" data-status="online" id="statusOptOnline">
             <span class="comm-presence-indicator-dot" style="background:var(--comm-green);"></span>
-            <span>Available</span>
+            <span>Available (Active Now)</span>
           </button>
           <button type="button" class="comm-presence-option" data-status="busy" id="statusOptBusy">
             <span class="comm-presence-indicator-dot" style="background:var(--comm-red);"></span>
@@ -98,7 +101,13 @@
             <span class="comm-presence-indicator-dot" style="background:#f59e0b;"></span>
             <span>Away</span>
           </button>
+          <button type="button" class="comm-presence-option" data-status="offline" id="statusOptOffline">
+            <span class="comm-presence-indicator-dot" style="background:var(--comm-steel-dark);"></span>
+            <span>Appear Offline</span>
+          </button>
         </div>
+
+        <div id="popupLastOfflineText" style="margin-top:10px;font-size:0.75rem;color:var(--comm-steel);display:none;padding:8px 10px;background:rgba(255,255,255,0.03);border-radius:8px;border:1px solid var(--comm-border);line-height:1.4;"></div>
 
         <div class="comm-profile-actions">
           <a href="/admin.html" id="popupDashLink" class="comm-profile-action-btn">
@@ -367,6 +376,6 @@
 
 <!-- Vendor Scripts -->
 <script src="/js/socket.io.min.js"></script>
-<script src="/js/communication.js?v=20261124-teams-v36"></script>
+<script src="/js/communication.js?v=20261124-lastseen-v37"></script>
 </body>
 </html>
