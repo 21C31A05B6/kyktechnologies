@@ -37,6 +37,7 @@ def register_hrms_routes(app, deps):
     SHIFT_SCHEDULES = deps["SHIFT_SCHEDULES"]
     COMPANY_TZ = deps["COMPANY_TZ"]
     _revoke_session = deps["_revoke_session"]
+    _auto_checkout_stale_records = deps.get("_auto_checkout_stale_records") or (lambda *a, **kw: None)
     UPLOAD_DIR = deps.get("UPLOAD_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads"))
     os.makedirs(UPLOAD_DIR, exist_ok=True)
 
@@ -710,11 +711,12 @@ def register_hrms_routes(app, deps):
     @app.get("/api/admin/attendance/reports")
     @role_required("hr_manager", "team_lead")
     def get_attendance_reports():
+        _auto_checkout_stale_records(None)
         records = db.read("attendance") or []
         total_records = len(records)
-        present = len([r for r in records if r.get("dayStatus") == "present"])
-        absent = len([r for r in records if r.get("dayStatus") == "absent"])
-        late = len([r for r in records if (r.get("lateByMinutes") or 0) > 0])
+        present = len([r for r in records if r.get("checkIn") and str(r.get("dayStatus", "")).lower() not in ("absent", "leave", "holiday")])
+        absent = len([r for r in records if str(r.get("dayStatus", "")).lower() == "absent"])
+        late = len([r for r in records if (r.get("lateByMinutes") or 0) > 0 and str(r.get("dayStatus", "")).lower() != "absent"])
         total_worked_seconds = sum(r.get("workedSeconds", 0) for r in records)
         avg_hours = round(total_worked_seconds / 3600 / max(1, present), 1)
 
@@ -730,6 +732,7 @@ def register_hrms_routes(app, deps):
     @app.get("/api/manager/team")
     @role_required("team_lead", "hr_manager")
     def get_manager_team():
+        _auto_checkout_stale_records(None)
         admin = request.admin
         my_dept = admin.get("department")
         employees = db.read("employees") or []
@@ -739,7 +742,7 @@ def register_hrms_routes(app, deps):
         team = []
         for e in employees:
             if admin.get("role") in {"super_admin", "admin", "hr_manager"} or not my_dept or e.get("department") == my_dept:
-                is_present = any(a.get("adminEmail", "").lower() == e.get("email", "").lower() or a.get("adminId") == e.get("id") for a in att_today)
+                is_present = any((a.get("adminEmail", "").lower() == e.get("email", "").lower() or a.get("adminId") == e.get("id")) and str(a.get("dayStatus", "")).lower() not in ("absent", "leave", "holiday") for a in att_today)
                 is_leave = any(l.get("employeeEmail", "").lower() == e.get("email", "").lower() or l.get("adminId") == e.get("id") for l in leaves_today)
                 team.append({
                     **e,
@@ -751,6 +754,7 @@ def register_hrms_routes(app, deps):
     @app.get("/api/manager/team-attendance")
     @role_required("team_lead", "hr_manager")
     def get_manager_team_attendance():
+        _auto_checkout_stale_records(None)
         req_date = clean(request.args.get("date", _today_iso()), 20)
         admin = request.admin
         my_dept = admin.get("department")
@@ -772,11 +776,16 @@ def register_hrms_routes(app, deps):
             on_leave = any((l.get("employeeEmail", "").lower() == email or l.get("adminId") == e.get("id")) for l in leaves)
 
             if punch:
-                present_cnt += 1
-                if (punch.get("lateByMinutes") or 0) > 0:
-                    late_cnt += 1
-                status = punch.get("dayStatus", "present")
-                worked_hrs = round((punch.get("workedSeconds") or 0) / 3600, 1)
+                if str(punch.get("dayStatus", "")).lower() == "absent":
+                    absent_cnt += 1
+                    status = "absent"
+                    worked_hrs = 0
+                else:
+                    present_cnt += 1
+                    if (punch.get("lateByMinutes") or 0) > 0:
+                        late_cnt += 1
+                    status = punch.get("dayStatus", "present")
+                    worked_hrs = round((punch.get("workedSeconds") or 0) / 3600, 1)
             elif on_leave:
                 leave_cnt += 1
                 status = "on_leave"
@@ -2138,9 +2147,10 @@ def register_hrms_routes(app, deps):
         latest_run = next((r for r in sorted(runs, key=lambda x: x.get("monthYear", ""), reverse=True) if r.get("status") == "published"), None)
         monthly_cost = latest_run.get("totalGross", 0) if latest_run else sum(e.get("basicSalary", 50000) for e in employees)
 
+        _auto_checkout_stale_records(None)
         att = db.read("attendance") or []
-        present = len([a for a in att if a.get("dayStatus") == "present"])
-        late = len([a for a in att if (a.get("lateByMinutes") or 0) > 0])
+        present = len([a for a in att if a.get("checkIn") and str(a.get("dayStatus", "")).lower() not in ("absent", "leave", "holiday")])
+        late = len([a for a in att if (a.get("lateByMinutes") or 0) > 0 and str(a.get("dayStatus", "")).lower() != "absent"])
         punctuality = round(((present - late) / max(1, present)) * 100, 1) if present else 95.0
 
         leaves = db.read("leave_requests") or []

@@ -1938,8 +1938,83 @@ def admin_download(filename):
 
 import datetime as _dt
 
-WORK_DAY_SECONDS = 9 * 3600
+WORK_DAY_HOURS = int(os.environ.get("WORK_DAY_HOURS", "9"))
+WORK_DAY_SECONDS = WORK_DAY_HOURS * 3600
 HALF_DAY_SECONDS = WORK_DAY_SECONDS // 2
+AUTO_CHECKOUT_HOURS = int(os.environ.get("AUTO_CHECKOUT_HOURS", "12"))
+AUTO_CHECKOUT_SECONDS = AUTO_CHECKOUT_HOURS * 3600
+
+
+def _auto_checkout_stale_records(target_admin_id=None):
+    """
+    Scans for open attendance punches (checkIn exists, checkOut is None).
+    If >= 12 hours have elapsed since check-in:
+      1. Automatically checks out at exactly checkIn + 12 hours.
+      2. Sets workedSeconds to 0 (and workedFormatted to '0h 0m 0s').
+      3. Sets dayStatus to 'Absent' (attendance not considered present for that day).
+      4. Sets autoCheckedOut=True, forgotCheckout=True.
+      5. Closes any open breaks at or before the 12-hour auto-checkout time.
+      6. Writes an audit log entry.
+    Returns list of updated records.
+    """
+    now = _now_local()
+    rows = db.read("attendance") or []
+    updated_records = []
+
+    for row in rows:
+        if row.get("checkOut"):
+            continue
+        if not row.get("checkIn"):
+            continue
+        if target_admin_id is not None and row.get("adminId") != target_admin_id:
+            continue
+
+        try:
+            checkin_dt = _to_local(row["checkIn"])
+        except Exception:
+            continue
+
+        elapsed_sec = (now - checkin_dt).total_seconds()
+        if elapsed_sec >= AUTO_CHECKOUT_SECONDS:
+            auto_checkout_dt = checkin_dt + _dt.timedelta(hours=AUTO_CHECKOUT_HOURS)
+            checkout_iso = auto_checkout_dt.isoformat()
+
+            breaks = list(row.get("breaks") or [])
+            for b in breaks:
+                if b.get("start") and not b.get("end"):
+                    b["end"] = checkout_iso
+
+            patch = {
+                "checkOut": checkout_iso,
+                "workedSeconds": 0,
+                "workedFormatted": "0h 0m 0s",
+                "workedFormattedFull": "0 hrs 0 mins 0 secs (Absent - Forgot Checkout)",
+                "dayStatus": "Absent",
+                "onBreak": False,
+                "breaks": breaks,
+                "autoCheckedOut": True,
+                "forgotCheckout": True,
+                "autoCheckoutReason": f"Auto checked out after {AUTO_CHECKOUT_HOURS} hours from check-in. Standard working timings are {WORK_DAY_HOURS} hours; attendance not considered present due to missing check-out.",
+                "lateByMinutes": 0,
+                "earlyLeaveByMinutes": 0,
+                "overtimeSeconds": 0,
+            }
+
+            db.update("attendance", row["id"], patch)
+            updated_records.append({**row, **patch})
+
+            audit(
+                {
+                    "id": row.get("adminId"),
+                    "email": row.get("adminEmail", "system@kyktechnologies.com"),
+                    "name": row.get("adminName", "Employee"),
+                    "role": row.get("adminRole", "employee"),
+                },
+                "attendance_auto_checkout",
+                f"Date: {row.get('date')}, CheckIn: {row.get('checkIn')}, AutoCheckOut: {checkout_iso} (Exceeded {AUTO_CHECKOUT_HOURS}h -> Marked Absent)"
+            )
+
+    return updated_records
 
 
 def _now_local():
@@ -1981,6 +2056,7 @@ def _monthly_late_early_attempts(admin_id, date_key, current_id=None):
 
 
 def _find_attendance_row(admin_id, date_key):
+    _auto_checkout_stale_records(admin_id)
     for r in db.read("attendance"):
         if r.get("adminId") == admin_id and r.get("date") == date_key:
             return r
@@ -1988,6 +2064,7 @@ def _find_attendance_row(admin_id, date_key):
 
 
 def _open_attendance_row(admin_id):
+    _auto_checkout_stale_records(admin_id)
     rows = [r for r in db.read("attendance")
             if r.get("adminId") == admin_id and r.get("checkIn") and not r.get("checkOut")]
     return max(rows, key=lambda r: r.get("checkIn", ""), default=None)
@@ -2012,6 +2089,7 @@ def _holiday_day_status(holiday):
 
 def _attendance_days_for(admin_id, prefix):
     """Merge stored punches with posted holidays for one employee/month."""
+    _auto_checkout_stale_records(admin_id)
     rows = [r for r in db.read("attendance")
             if r.get("adminId") == admin_id and r.get("date", "").startswith(prefix)]
     known_dates = {r.get("date") for r in rows}
@@ -2052,6 +2130,18 @@ def _recalculate(row):
     """Recompute workedSeconds, late/early/overtime and dayStatus for a
     row that has both checkIn and checkOut. Mutates and returns a patch
     dict — does not write to the DB itself."""
+    if row.get("autoCheckedOut"):
+        return {
+            "workedSeconds": 0,
+            "workedFormatted": "0h 0m 0s",
+            "workedFormattedFull": "0 hrs 0 mins 0 secs (Absent - Forgot Checkout)",
+            "dayStatus": "Absent",
+            "lateByMinutes": 0,
+            "earlyLeaveByMinutes": 0,
+            "overtimeSeconds": 0,
+            "autoCheckedOut": True,
+            "forgotCheckout": True,
+        }
     date_key = row["date"]
     checkin_dt = _to_local(row["checkIn"])
     checkout_dt = _to_local(row["checkOut"])
@@ -2215,9 +2305,12 @@ def attendance_break_end():
 def attendance_checkout():
     admin    = request.admin
     date_key = _today_key()
+    _auto_checkout_stale_records(admin["id"])
     existing = _find_attendance_row(admin["id"], date_key) or _open_attendance_row(admin["id"])
     if not existing:
         return error("You haven't checked in today.", 400)
+    if existing.get("autoCheckedOut"):
+        return error(f"Your attendance was automatically checked out after {AUTO_CHECKOUT_HOURS} hours from check-in. Because check-out was not completed within {AUTO_CHECKOUT_HOURS} hours, attendance for this day is marked as Absent (standard timings are {WORK_DAY_HOURS} hours).", 400)
     if existing.get("checkOut"):
         return error("You have already checked out today. Attendance can only be marked once per day; next check-in is available tomorrow in Indian Local Time (IST).", 400)
     if existing.get("onBreak"):
@@ -2244,6 +2337,7 @@ def attendance_checkout():
 def attendance_today():
     admin_id = request.admin["id"]
     date_key = _today_key()
+    _auto_checkout_stale_records(admin_id)
     row = _find_attendance_row(admin_id, date_key) or _open_attendance_row(admin_id)
     now_ist = _now_local()
 
@@ -2283,7 +2377,7 @@ def attendance_today():
     if current_worked_seconds is not None:
         resp["workedSeconds"] = current_worked_seconds
         resp["workedFormatted"] = _fmt_hms(current_worked_seconds)
-        resp["workedFormattedFull"] = _fmt_hms_full(current_worked_seconds)
+        resp["workedFormattedFull"] = _fmt_hms_full(current_worked_seconds) if not row.get("autoCheckedOut") else row.get("workedFormattedFull", "0 hrs 0 mins 0 secs (Absent - Forgot Checkout)")
     return jsonify(resp)
 
 
@@ -2291,6 +2385,7 @@ def attendance_today():
 @attendance_required
 def attendance_calendar():
     admin = request.admin
+    _auto_checkout_stale_records(admin["id"])
     now   = _now_local()
     year  = request.args.get("year", "")
     month = request.args.get("month", "")
@@ -2303,12 +2398,12 @@ def attendance_calendar():
     return jsonify({
         "year": year, "month": month, "days": rows,
         "summary": {
-            "daysLogged": len(rows),
+            "daysLogged": len([r for r in rows if r.get("checkIn") and str(r.get("dayStatus", "")).lower() not in ("absent", "leave", "holiday")]),
             "fullDays":   len([r for r in rows if r.get("dayStatus") == "Full Day"]),
             "halfDays":   len([r for r in rows if r.get("dayStatus") == "Half Day"]),
             "shortDays":  len([r for r in rows if r.get("dayStatus") == "Short Day"]),
-            "lateDays":   len([r for r in rows if (r.get("lateByMinutes") or 0) > 0]),
-            "absentDays": len([r for r in rows if r.get("dayStatus") == "Absent"]),
+            "lateDays":   len([r for r in rows if (r.get("lateByMinutes") or 0) > 0 and str(r.get("dayStatus", "")).lower() != "absent"]),
+            "absentDays": len([r for r in rows if str(r.get("dayStatus", "")).lower() == "absent"]),
             "leaveDays":  len([r for r in rows if r.get("dayStatus") == "Leave"]),
             "holidayDays": len([r for r in rows if r.get("dayStatus") == "Holiday"]),
             "totalHours": round(total_seconds / 3600, 2),
@@ -2322,6 +2417,7 @@ def attendance_calendar():
 @app.get("/api/admin/attendance/employees")
 @role_required("hr_manager")
 def admin_attendance_employees():
+    _auto_checkout_stale_records(None)
     users = [u for u in db.read("admins") if u.get("role") in ATTENDANCE_ROLES]
     return jsonify([{"id": u["id"], "name": u.get("name", ""), "role": u.get("role", "")} for u in users])
 
@@ -2329,6 +2425,7 @@ def admin_attendance_employees():
 @app.get("/api/admin/attendance")
 @role_required("hr_manager")
 def admin_attendance():
+    _auto_checkout_stale_records(None)
     now     = _now_local()
     year    = request.args.get("year", "")
     month   = request.args.get("month", "")
@@ -2343,14 +2440,14 @@ def admin_attendance():
     for employee_id in employee_ids:
         rows.extend(_attendance_days_for(employee_id, prefix))
     rows.sort(key=lambda r: (r.get("date", ""), r.get("adminName", "")))
-    present = len([r for r in rows if r.get("checkIn")])
+    present = len([r for r in rows if r.get("checkIn") and str(r.get("dayStatus", "")).lower() not in ("absent", "leave", "holiday")])
     return jsonify({
         "year": year, "month": month, "rows": rows,
         "summary": {
             "totalRows": len(rows),
             "present": present,
-            "absent": len([r for r in rows if r.get("dayStatus") == "Absent"]),
-            "late": len([r for r in rows if (r.get("lateByMinutes") or 0) > 0]),
+            "absent": len([r for r in rows if str(r.get("dayStatus", "")).lower() == "absent"]),
+            "late": len([r for r in rows if (r.get("lateByMinutes") or 0) > 0 and str(r.get("dayStatus", "")).lower() != "absent"]),
             "onLeave": len([r for r in rows if r.get("dayStatus") == "Leave"]),
             "holidays": len([r for r in rows if r.get("dayStatus") == "Holiday"]),
             "avgWorkedHours": round(
@@ -2363,6 +2460,7 @@ def admin_attendance():
 @app.get("/api/admin/attendance/export.csv")
 @role_required("hr_manager")
 def admin_attendance_export():
+    _auto_checkout_stale_records(None)
     now    = _now_local()
     year   = request.args.get("year", "")
     month  = request.args.get("month", "")
@@ -2424,9 +2522,12 @@ def admin_attendance_correct(row_id):
         "correctedBy": admin.get("email", ""),
         "originalCheckIn": row.get("originalCheckIn", row.get("checkIn")),
         "originalCheckOut": row.get("originalCheckOut", row.get("checkOut")),
+        "autoCheckedOut": False,
+        "forgotCheckout": False,
     }
     if new_checkin and new_checkout:
         merged = {**row, **patch}
+        merged.pop("autoCheckedOut", None)
         patch.update(_recalculate(merged))
     updated = db.update("attendance", row_id, patch)
     audit(admin, "attendance_correction", f"row {row_id}: {reason}")
@@ -3106,6 +3207,7 @@ hrms_api.register_hrms_routes(app, {
     "COMPANY_TZ": COMPANY_TZ,
     "_revoke_session": _revoke_session,
     "UPLOAD_DIR": UPLOAD_DIR,
+    "_auto_checkout_stale_records": _auto_checkout_stale_records,
 })
 
 
@@ -3189,6 +3291,28 @@ def not_found(_e):
     if request.path.startswith("/api/"):
         return error("Endpoint not found.", 404)
     return send_from_directory(STATIC_DIR, "index.html"), 404
+
+
+def _start_attendance_auto_checkout_worker():
+    """Background daemon thread to auto check out open attendance records older than 12 hours."""
+    def _worker():
+        # Run an initial sweep shortly after startup
+        time.sleep(2)
+        while True:
+            try:
+                _auto_checkout_stale_records(None)
+            except Exception:
+                pass
+            time.sleep(60)
+
+    t = threading.Thread(target=_worker, daemon=True, name="attendance-auto-checkout")
+    t.start()
+
+
+try:
+    _start_attendance_auto_checkout_worker()
+except Exception:
+    pass
 
 
 if __name__ == "__main__":

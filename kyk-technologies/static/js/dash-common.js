@@ -1859,7 +1859,11 @@ function dayBadge(status){
 function appendDayStatus(cell,row){
   if(row.dayStatus){
     const badge=dayBadge(row.dayStatus);
-    if(row.holidayName) badge.title=row.holidayName+' ('+(row.holidayType||'holiday')+')';
+    if(row.autoCheckedOut || (row.dayStatus === 'Absent' && row.checkIn)){
+      badge.title='Auto checked out after 12 hours from check-in without checking out (Marked Absent)';
+    } else if(row.holidayName) {
+      badge.title=row.holidayName+' ('+(row.holidayType||'holiday')+')';
+    }
     cell.appendChild(badge);
   } else cell.textContent='In progress';
 }
@@ -1916,8 +1920,18 @@ async function refreshPunchStatus(){
       const updateLiveClock=()=>{
         const now=new Date();
         const diffSec=Math.max(0, Math.floor((now.getTime() - checkInDate.getTime())/1000));
+        if(diffSec >= 12 * 3600){
+          if(punchTimerInterval){ clearInterval(punchTimerInterval); punchTimerInterval = null; }
+          refreshPunchStatus();
+          loadMyCalendar();
+          return;
+        }
         label.textContent='Checked in at '+fmtTimeIST(row.checkIn);
-        time.innerHTML=`<span style="color:var(--orange);font-weight:700;">⏱️ Active on Clock: ${fmtExactDurationFull(diffSec)}</span> <small style="color:var(--steel-light);">(Indian Local Time)</small>`;
+        let note = '';
+        if(diffSec >= 9 * 3600){
+          note = ` <span style="display:inline-block;margin-left:6px;color:#f59e0b;font-weight:600;font-size:0.82rem;">⚠️ Shift of 9h completed. Check out before 12h cutoff!</span>`;
+        }
+        time.innerHTML=`<span style="color:var(--orange);font-weight:700;">⏱️ Active on Clock: ${fmtExactDurationFull(diffSec)}</span> <small style="color:var(--steel-light);">(Indian Local Time)</small>${note}`;
       };
       updateLiveClock();
       punchTimerInterval=setInterval(updateLiveClock, 1000);
@@ -1929,25 +1943,55 @@ async function refreshPunchStatus(){
 
       const inStr=fmtTimeIST(row.checkIn);
       const outStr=fmtTimeIST(row.checkOut);
+      const isAutoAbsent = Boolean(row.autoCheckedOut || (row.dayStatus === 'Absent' && row.checkIn));
       const durationStr=row.workedFormattedFull || fmtExactDurationFull(row.workedSeconds);
 
-      label.textContent='Shift Completed for Today · In: '+inStr+' · Out: '+outStr;
-      time.innerHTML=`
-        <div style="display:flex;flex-direction:column;gap:4px;">
-          <span style="font-weight:700;color:var(--ink);">⏱️ Total Worked: ${durationStr} ${row.dayStatus?'('+row.dayStatus+')':''}</span>
-          <span style="font-size:0.84rem;color:var(--steel-light);">Checked in: <b>${inStr}</b> &bull; Checked out: <b>${outStr}</b> (Indian Local Time)</span>
-        </div>
-      `;
-
-      if(lockedBanner){
-        lockedBanner.style.display='flex';
-        lockedBanner.innerHTML=`
-          <span style="font-size:1.4rem;">🔒</span>
-          <div>
-            <b>Daily Attendance Completed (1 Check-in / Check-out per day)</b><br/>
-            <span>You have completed your check-in and check-out for today. Attendance can only be marked once per day. Next punch will be available tomorrow in Indian Local Time (IST).</span>
+      if(isAutoAbsent){
+        label.textContent='Attendance Marked as Absent · In: '+inStr+' · Auto Out: '+outStr;
+        time.innerHTML=`
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="font-weight:700;color:#ef4444;font-size:1.15rem;">⚠️ Auto Checked Out (12h Exceeded)</span>
+              <span class="punch-badge badge-day-Absent">Absent</span>
+            </div>
+            <span style="font-size:0.86rem;color:var(--steel-light);">Checked in: <b>${inStr}</b> &bull; Auto Checked out: <b>${outStr}</b> (12 hours elapsed without checkout)</span>
+            <span style="font-size:0.82rem;color:#f87171;font-weight:500;">Policy Notice: Working timings are 9 hours. Because checkout was not completed within 12 hours, attendance is not considered present for this day (0 credited hours).</span>
           </div>
         `;
+
+        if(lockedBanner){
+          lockedBanner.style.display='flex';
+          lockedBanner.style.borderColor='rgba(239,68,68,0.4)';
+          lockedBanner.style.background='rgba(239,68,68,0.08)';
+          lockedBanner.innerHTML=`
+            <span style="font-size:1.4rem;">⚠️</span>
+            <div>
+              <b style="color:#ef4444;">12-Hour Auto Checkout Triggered · Marked Absent</b><br/>
+              <span>You checked in at <b>${inStr}</b> but did not check out within the 12-hour limit. Under company attendance policy, working timings are 9 hours and punches unclosed after 12 hours are automatically closed and not considered present (marked Absent). Next punch will be available tomorrow in Indian Local Time (IST). If this was due to an exceptional reason, please submit an Attendance Correction Request below.</span>
+            </div>
+          `;
+        }
+      } else {
+        label.textContent='Shift Completed for Today · In: '+inStr+' · Out: '+outStr;
+        time.innerHTML=`
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <span style="font-weight:700;color:var(--ink);">⏱️ Total Worked: ${durationStr} ${row.dayStatus?'('+row.dayStatus+')':''}</span>
+            <span style="font-size:0.84rem;color:var(--steel-light);">Checked in: <b>${inStr}</b> &bull; Checked out: <b>${outStr}</b> (Indian Local Time)</span>
+          </div>
+        `;
+
+        if(lockedBanner){
+          lockedBanner.style.display='flex';
+          lockedBanner.style.borderColor='rgba(232,98,44,0.3)';
+          lockedBanner.style.background='rgba(232,98,44,0.08)';
+          lockedBanner.innerHTML=`
+            <span style="font-size:1.4rem;">🔒</span>
+            <div>
+              <b>Daily Attendance Completed (1 Check-in / Check-out per day)</b><br/>
+              <span>You have completed your check-in and check-out for today. Attendance can only be marked once per day. Next punch will be available tomorrow in Indian Local Time (IST).</span>
+            </div>
+          `;
+        }
       }
     }
 

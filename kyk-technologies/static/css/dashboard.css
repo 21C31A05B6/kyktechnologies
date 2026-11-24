@@ -117,6 +117,7 @@ tr:hover td{background:rgba(255,255,255,.025);}
 .badge-day-FullDay{background:rgba(56,210,115,.15);color:#38D273;}
 .badge-day-HalfDay{background:rgba(255,210,56,.15);color:#d4a800;}
 .badge-day-ShortDay{background:rgba(226,92,92,.15);color:#e25c5c;}
+.badge-day-Absent{background:rgba(239,68,68,.15);color:#ef4444;border:1px solid rgba(239,68,68,.3);}
 .month-nav{display:flex;align-items:center;gap:10px;margin-bottom:16px;}
 .month-nav b{font-family:var(--font-display);min-width:150px;display:inline-block;}
 /* ── login ── */
