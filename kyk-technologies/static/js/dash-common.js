@@ -2461,6 +2461,18 @@ async function loadDepartments(){
         gBody.appendChild(tr);
       });
     }
+    const dl = $('desigOptions');
+    if(dl && Array.isArray(desigs) && desigs.length){
+      const existing = new Set(Array.from(dl.options).map(o => o.value.toLowerCase()));
+      desigs.forEach(d => {
+        if(d.title && !existing.has(d.title.toLowerCase())){
+          const opt = document.createElement('option');
+          opt.value = d.title;
+          dl.appendChild(opt);
+          existing.add(d.title.toLowerCase());
+        }
+      });
+    }
 
     const sBody = $('shiftsBody');
     if(sBody){
@@ -3197,7 +3209,7 @@ function openConvertToEmployeeModal(cand){
           <option>Operations & Support</option>
         </select>
       </div>
-      <div class="field"><label>Designation</label><input id="convDesig" value="${esc(cand.jobTitle||'Software Engineer')}" required/></div>
+      <div class="field"><label>Designation</label><input id="convDesig" list="desigOptions" value="${esc(cand.jobTitle||'Software Engineer')}" required/></div>
       <div class="field"><label>Monthly Basic Salary (₹)</label><input type="number" id="convSalary" value="55000" min="20000" required/></div>
       <div class="field"><label>Joining Date</label><input type="date" id="convJoinDate" value="${new Date().toISOString().slice(0,10)}" required/></div>
       <div class="field"><label>Temporary Password</label><input id="convPass" value="Welcome@12345" required/></div>

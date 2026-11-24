@@ -201,6 +201,12 @@ DESIGNATIONS = [
     {"id": 5, "title": "HR Specialist", "department": "Human Resources", "level": "Mid-level"},
     {"id": 6, "title": "Global Talent Specialist", "department": "Global Recruitment", "level": "Mid-level"},
     {"id": 7, "title": "Operations Lead", "department": "Finance & Operations", "level": "Senior"},
+    {"id": 8, "title": "C2C", "department": "Global Recruitment", "level": "Contract"},
+    {"id": 9, "title": "W2", "department": "Global Recruitment", "level": "Contract"},
+    {"id": 10, "title": "OPT", "department": "Global Recruitment", "level": "Contract"},
+    {"id": 11, "title": "C2C Consultant", "department": "Software & Web Services", "level": "Contract"},
+    {"id": 12, "title": "W2 Contractor", "department": "Software & Web Services", "level": "Contract"},
+    {"id": 13, "title": "OPT Consultant", "department": "Software & Web Services", "level": "Contract"},
 ]
 
 SHIFTS = [
