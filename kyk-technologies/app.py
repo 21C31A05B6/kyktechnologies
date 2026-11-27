@@ -345,22 +345,21 @@ _build_user_idx(force=True)
 # Raise any value here to allow more simultaneous devices for that role.
 
 # Session limits (simultaneous browsers allowed per role):
-# Set to 500 for enterprise multi-device concurrency (supports 90+ concurrent systems without eviction).
-SESSION_LIMIT_ADMIN = 500
-SESSION_LIMIT_USER  = 500
+SESSION_LIMIT_ADMIN = 3
+SESSION_LIMIT_USER  = 1
 
 # Per-role override map — looked up in the login route.
 SESSION_LIMIT_BY_ROLE: dict = {
-    "super_admin":     500,
-    "admin":           500,
-    "hr_manager":      500,
-    "recruiter":       500,
-    "team_lead":       500,
-    "content_manager": 500,
-    "employee":        500,
-    "viewer":          500,
-    "client":          500,
-    "user":            500,
+    "super_admin":     3,
+    "admin":           3,
+    "hr_manager":      1,
+    "recruiter":       1,
+    "team_lead":       1,
+    "content_manager": 1,
+    "employee":        1,
+    "viewer":          1,
+    "client":          1,
+    "user":            1,
 }
 
 # Friendly error payload that the frontend can detect to show a specific message
