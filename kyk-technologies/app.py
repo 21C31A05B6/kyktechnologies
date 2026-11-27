@@ -3323,9 +3323,9 @@ def not_found(_e):
 # Roles allowed to VIEW the panel: super_admin, admin, hr_manager
 # Every authenticated user can POST heartbeats (to record their own status)
 # ═══════════════════════════════════════════════════════════════════
-PRESENCE_VIEW_ROLES = {"super_admin", "admin", "hr_manager"}
+PRESENCE_VIEW_ROLES = {"super_admin", "admin", "hr_manager", "hr"}
 
-# In-memory presence cache: {admin_id: {status, lastSeen, lastOnline, lastOffline, name, email, role, department}}
+# In-memory presence cache: {admin_id / email: {status, lastSeen, lastOnline, lastOffline, name, email, role, department}}
 _presence_cache: dict = {}
 _presence_lock = threading.Lock()
 
@@ -3342,14 +3342,15 @@ def _today_ist() -> str:
     return datetime.now(IST).date().isoformat()
 
 
-def _update_presence_cache(admin_id: int, name: str, email: str, role: str, department: str, event: str):
+def _update_presence_cache(admin_id, name: str, email: str, role: str, department: str, event: str):
     """Update in-memory presence cache and persist a log entry."""
     from datetime import datetime
     now_iso = _now_ist_iso()
     today   = _today_ist()
+    email_key = (email or "").lower().strip()
 
     with _presence_lock:
-        prev = _presence_cache.get(admin_id, {})
+        prev = _presence_cache.get(admin_id) or (_presence_cache.get(email_key) if email_key else {}) or {}
         # Calculate session duration if going offline
         session_secs = None
         if event in ("offline", "screen_off") and prev.get("status") == "online" and prev.get("lastOnline"):
@@ -3375,7 +3376,12 @@ def _update_presence_cache(admin_id: int, name: str, email: str, role: str, depa
         else:
             entry["lastOffline"] = now_iso
             entry["lastOnline"] = prev.get("lastOnline")
-        _presence_cache[admin_id] = entry
+
+        if admin_id:
+            _presence_cache[admin_id] = entry
+            _presence_cache[str(admin_id)] = entry
+        if email_key:
+            _presence_cache[email_key] = entry
 
     # Persist log entry
     log = {
@@ -3394,29 +3400,57 @@ def _update_presence_cache(admin_id: int, name: str, email: str, role: str, depa
         pass
 
 
-def _get_today_active_seconds(admin_id: int) -> int:
-    """Sum of all online-session durations for today."""
+def _get_today_active_seconds(admin_id, email: str = "", is_currently_online: bool = False, last_online: str = None) -> int:
+    """Sum of all online-session durations for today, including active ongoing session."""
+    from datetime import datetime
     today = _today_ist()
+    total = 0
     try:
         logs = [r for r in (db.read("presence_logs") or [])
-                if r.get("adminId") == admin_id and r.get("date") == today]
-        return sum(r.get("sessionDurationSeconds") or 0 for r in logs if r.get("event") in ("offline", "screen_off"))
+                if (str(r.get("adminId")) == str(admin_id) or (email and (r.get("adminEmail") or "").lower() == email.lower()))
+                and r.get("date") == today]
+        total = sum(r.get("sessionDurationSeconds") or 0 for r in logs if r.get("event") in ("offline", "screen_off"))
     except Exception:
-        return 0
+        total = 0
+
+    if is_currently_online and last_online:
+        try:
+            t_on = datetime.fromisoformat(last_online)
+            now_dt = datetime.now(IST)
+            live_sec = max(0, int((now_dt - t_on).total_seconds()))
+            total += live_sec
+        except Exception:
+            pass
+    return total
 
 
 @app.post("/api/presence/heartbeat")
 def presence_heartbeat():
     """Called every 30 s by any logged-in user to stay 'online'."""
-    admin = _auth()
-    if not admin:
+    user = current_admin()
+    if not user:
+        header = request.headers.get("Authorization", "")
+        token = header[7:] if header.startswith("Bearer ") else request.args.get("token", "")
+        payload = read_token(token)
+        if payload:
+            uid = payload.get("adminId") or payload.get("userId") or payload.get("id") or 1
+            user = {
+                "id": uid,
+                "name": payload.get("name") or "User",
+                "email": payload.get("email") or "",
+                "role": payload.get("role") or ("super_admin" if payload.get("adminId") else "employee"),
+                "department": payload.get("department") or ""
+            }
+    if not user:
         return error("Unauthorized", 401)
+
+    uid = user.get("id") or user.get("userId") or user.get("adminId")
     _update_presence_cache(
-        admin_id=admin["id"],
-        name=admin.get("name") or admin.get("email", ""),
-        email=admin.get("email", ""),
-        role=admin.get("role", ""),
-        department=admin.get("department", ""),
+        admin_id=uid,
+        name=user.get("name") or user.get("email", ""),
+        email=user.get("email", ""),
+        role=user.get("role", "employee"),
+        department=user.get("department", ""),
         event="online",
     )
     return jsonify({"ok": True})
@@ -3425,31 +3459,51 @@ def presence_heartbeat():
 @app.post("/api/presence/event")
 def presence_event():
     """Called via sendBeacon on page-hide / screen-off."""
-    # sendBeacon sends JSON body; also accept token in body for auth
     try:
         body = request.get_json(silent=True) or {}
     except Exception:
         body = {}
+    if not body and request.data:
+        try:
+            body = json.loads(request.data.decode("utf-8"))
+        except Exception:
+            body = {}
+
     token = body.get("token") or request.headers.get("Authorization", "").replace("Bearer ", "").strip()
     if not token:
         return error("Unauthorized", 401)
     payload = read_token(token)
     if not payload:
         return error("Unauthorized", 401)
-    admin_id = payload.get("id")
-    admins = db.read("admins") or []
-    admin = next((a for a in admins if a.get("id") == admin_id), None)
-    if not admin:
-        return error("Not found", 404)
+
+    uid = payload.get("adminId") or payload.get("userId") or payload.get("id")
+    email = (payload.get("email") or "").strip().lower()
+    user = None
+    if uid:
+        user = db.find("admins", uid) or db.find("users", uid)
+    if not user and email:
+        all_people = (db.read("admins") or []) + (db.read("users") or [])
+        user = next((p for p in all_people if (p.get("email") or "").lower() == email), None)
+
+    if not user:
+        user = {
+            "id": uid or 1,
+            "name": payload.get("name") or email or "User",
+            "email": email,
+            "role": payload.get("role") or "employee",
+            "department": payload.get("department") or ""
+        }
+
     event = body.get("event", "offline")
     if event not in ("online", "offline", "screen_off"):
         event = "offline"
+
     _update_presence_cache(
-        admin_id=admin["id"],
-        name=admin.get("name") or admin.get("email", ""),
-        email=admin.get("email", ""),
-        role=admin.get("role", ""),
-        department=admin.get("department", ""),
+        admin_id=user.get("id") or uid,
+        name=user.get("name") or email,
+        email=user.get("email") or email,
+        role=user.get("role", "employee"),
+        department=user.get("department", ""),
         event=event,
     )
     return jsonify({"ok": True})
@@ -3459,41 +3513,83 @@ def presence_event():
 @role_required(*PRESENCE_VIEW_ROLES)
 def admin_presence():
     """Return all users with current online/offline status. Restricted to PRESENCE_VIEW_ROLES."""
+    from datetime import datetime
+    now_dt = datetime.now(IST)
+
     admins = db.read("admins") or []
-    result = []
+    users = db.read("users") or []
+    employees = db.read("employees") or []
+
+    emp_by_email = {e.get("email", "").lower().strip(): e for e in employees if e.get("email")}
+    emp_by_uid = {str(e.get("userId") or e.get("user_id") or ""): e for e in employees if e.get("userId") or e.get("user_id")}
+
     with _presence_lock:
         cache_copy = dict(_presence_cache)
 
-    for a in admins:
-        aid = a.get("id")
-        p   = cache_copy.get(aid, {})
+    seen = set()
+    result = []
+
+    for p in admins + users:
+        pid = p.get("id")
+        email = (p.get("email") or "").lower().strip()
+        key = email or str(pid)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        emp = emp_by_email.get(email) or emp_by_uid.get(str(pid))
+        name = p.get("name") or (emp.get("name") if emp else None) or email or "User"
+        role = p.get("role") or (emp.get("designation") if emp else None) or "employee"
+        dept = p.get("department") or (emp.get("department") if emp else None) or ""
+
+        # Lookup in presence cache (by ID or email)
+        entry = cache_copy.get(pid) or cache_copy.get(str(pid)) or (cache_copy.get(email) if email else {}) or {}
+
+        is_online = entry.get("status") == "online"
+        # If no heartbeat received in the last 75 seconds, mark offline automatically
+        if is_online and entry.get("lastSeen"):
+            try:
+                dt_seen = datetime.fromisoformat(entry["lastSeen"])
+                if (now_dt - dt_seen).total_seconds() > 75:
+                    is_online = False
+            except Exception:
+                pass
+
+        status_str = "online" if is_online else "offline"
+        last_online = entry.get("lastOnline")
+        today_active = _get_today_active_seconds(pid, email, is_online, last_online)
+
         result.append({
-            "adminId":           aid,
-            "id":                aid,
-            "name":              html.escape(a.get("name") or a.get("email") or ""),
-            "email":             html.escape(a.get("email") or ""),
-            "role":              a.get("role", ""),
-            "department":        html.escape(a.get("department") or ""),
-            "status":            p.get("status", "offline"),
-            "lastSeen":          p.get("lastSeen"),
-            "lastOnline":        p.get("lastOnline"),
-            "lastOffline":       p.get("lastOffline"),
-            "todayActiveSeconds": _get_today_active_seconds(aid),
+            "adminId":           pid,
+            "id":                pid,
+            "name":              html.escape(name),
+            "email":             html.escape(email),
+            "role":              role,
+            "department":        html.escape(dept),
+            "status":            status_str,
+            "lastSeen":          entry.get("lastSeen"),
+            "lastOnline":        last_online,
+            "lastOffline":       entry.get("lastOffline"),
+            "todayActiveSeconds": today_active,
         })
 
-    # Sort: online first, then by name
-    result.sort(key=lambda x: (0 if x["status"] == "online" else 1, x["name"]))
+    # Sort: online users first, then by name
+    result.sort(key=lambda x: (0 if x["status"] == "online" else 1, x["name"].lower()))
     return jsonify({"users": result, "total": len(result)})
 
 
-@app.get("/api/admin/presence/<int:user_id>/log")
+@app.get("/api/admin/presence/<user_id>/log")
 @role_required(*PRESENCE_VIEW_ROLES)
-def admin_presence_log(user_id: int):
+def admin_presence_log(user_id):
     """Return full daily presence log for a user. Restricted to PRESENCE_VIEW_ROLES."""
     date = request.args.get("date", _today_ist())
     try:
         all_logs = db.read("presence_logs") or []
-        user_logs = [r for r in all_logs if r.get("adminId") == user_id and r.get("date") == date]
+        user_logs = [
+            r for r in all_logs
+            if (str(r.get("adminId")) == str(user_id) or str(r.get("userId")) == str(user_id))
+            and r.get("date") == date
+        ]
     except Exception:
         user_logs = []
 

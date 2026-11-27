@@ -4440,7 +4440,11 @@ async function submitSelfReview(e, id){
     if(!gToken) return;
     const url = '/api/presence/event';
     const payload = JSON.stringify({ event, token: gToken });
-    navigator.sendBeacon(url, new Blob([payload], { type:'application/json' }));
+    try{
+      navigator.sendBeacon(url, new Blob([payload], { type:'application/json' }));
+    }catch(_){
+      fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body:payload, keepalive:true }).catch(()=>{});
+    }
   }
 
   async function _heartbeat(){
@@ -4458,7 +4462,7 @@ async function submitSelfReview(e, id){
     if(_presenceEnabled) return;
     _presenceEnabled = true;
     _heartbeat();
-    _hbInterval = setInterval(_heartbeat, 30000);
+    if(!_hbInterval) _hbInterval = setInterval(_heartbeat, 30000);
   }
 
   function _stopHeartbeat(){
@@ -4466,7 +4470,7 @@ async function submitSelfReview(e, id){
     _presenceEnabled = false;
   }
 
-  // Visibility change → go offline when hidden, online when visible
+  // Visibility change → go offline when hidden / screen turns off, online when visible
   document.addEventListener('visibilitychange', ()=>{
     if(document.hidden){
       _sendBeacon('screen_off');
@@ -4480,9 +4484,12 @@ async function submitSelfReview(e, id){
   window.addEventListener('beforeunload', ()=>{ _sendBeacon('offline'); });
   window.addEventListener('pagehide',     ()=>{ _sendBeacon('offline'); });
 
+  // Immediate start if token is present
+  if(gToken) _startHeartbeat();
+
   // Start when user is known
   document.addEventListener('DOMContentLoaded', ()=>{
-    // Poll until gToken is available (login may happen after DOM ready)
+    if(gToken) _startHeartbeat();
     const wait = setInterval(()=>{
       if(gToken){ clearInterval(wait); _startHeartbeat(); }
     }, 1000);
@@ -4500,10 +4507,10 @@ async function submitSelfReview(e, id){
 /* ═══════════════════════════════════════════════════════════════
    LIVE PRESENCE PANEL
    Loaded when the user navigates to the 'presence' tab.
-   Roles that can VIEW:  super_admin, admin, hr_manager
+   Roles that can VIEW:  super_admin, admin, hr_manager, hr
    All others           → redirected / shown permission note only
    ═══════════════════════════════════════════════════════════════ */
-const PRESENCE_VIEW_ROLES = new Set(['super_admin','admin','hr_manager']);
+const PRESENCE_VIEW_ROLES = new Set(['super_admin','admin','hr_manager','hr']);
 
 let _presenceAutoRefresh = null;
 
@@ -4514,15 +4521,21 @@ async function loadPresence(){
   if(!tbody) return;
 
   // Role gate on the client (backend also enforces)
-  const myRole = gAdmin && gAdmin.role;
-  if(!PRESENCE_VIEW_ROLES.has(myRole)){
+  if(!gAdmin){
+    const p = getLocalTokenPayload(gToken);
+    if(p) gAdmin = { role: p.role || (p.adminId ? 'super_admin' : 'viewer') };
+  }
+  const myRole = (gAdmin && gAdmin.role) || '';
+  const normRole = (myRole === 'admin' ? 'super_admin' : (myRole === 'hr' ? 'hr_manager' : myRole));
+  if(!PRESENCE_VIEW_ROLES.has(myRole) && !PRESENCE_VIEW_ROLES.has(normRole)){
     if(note) note.style.display = 'block';
     tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:32px;color:#fbbf24;">
       ⚠️ Access restricted. Only Super Admin, Admin, and HR Manager can view presence data.</td></tr>`;
     return;
   }
+  if(note) note.style.display = 'none';
 
-  tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-muted);">Loading…</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-muted);">Loading live presence data…</td></tr>`;
   try{
     const data = await api('/admin/presence');
     const users = data.users || [];
@@ -4557,14 +4570,19 @@ async function loadPresence(){
         ? `${Math.floor(activeMin/60)}h ${activeMin%60}m`
         : (activeMin > 0 ? `${activeMin}m` : '—');
       const roleLabel = (u.role||'').replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
+      const uid = u.adminId || u.id;
       return `<tr>
-        <td><strong>${esc(u.name||u.email||'Unknown')}</strong></td>
+        <td>
+          <a href="javascript:void(0)" onclick="openPresenceLog('${uid}','${esc(u.name||u.email)}')" style="color:var(--orange);font-weight:600;text-decoration:none;cursor:pointer;" title="Click to view full daily timeline">
+            ${esc(u.name||u.email||'Unknown')}
+          </a>
+        </td>
         <td><span class="badge" style="font-size:0.75rem;">${esc(roleLabel)}</span></td>
         <td style="color:var(--text-muted);">${esc(u.department||'—')}</td>
         <td><span class="presence-status-badge ${statusCls}"><span class="presence-dot ${statusCls}"></span>${statusTxt}</span></td>
         <td style="color:var(--text-muted);font-size:0.8rem;">${lastSeen}</td>
         <td style="color:var(--text-muted);">${activeStr}</td>
-        <td><button class="btn btn-outline btn-sm" onclick="openPresenceLog(${u.adminId||u.id},'${esc(u.name||u.email)}')">View Log</button></td>
+        <td><button class="btn btn-outline btn-sm" onclick="openPresenceLog('${uid}','${esc(u.name||u.email)}')">View Log</button></td>
       </tr>`;
     }).join('');
 
@@ -4594,8 +4612,8 @@ async function openPresenceLog(userId, name){
       <label style="font-size:0.85rem;color:var(--text-muted);">Date:</label>
       <input type="date" id="presenceLogDate" value="${today}" max="${today}"
         style="padding:5px 10px;border-radius:8px;border:1px solid var(--glass-border);background:var(--bg-card);color:var(--text);"
-        onchange="fetchPresenceLog(${userId},'${esc(name)}')"/>
-      <button class="btn btn-outline btn-sm" onclick="fetchPresenceLog(${userId},'${esc(name)}')">Load</button>
+        onchange="fetchPresenceLog('${userId}','${esc(name)}')"/>
+      <button class="btn btn-outline btn-sm" onclick="fetchPresenceLog('${userId}','${esc(name)}')">Load</button>
     </div>
     <div id="presenceLogContent" style="max-height:420px;overflow-y:auto;">
       <div style="text-align:center;padding:24px;color:var(--text-muted);">Loading…</div>
