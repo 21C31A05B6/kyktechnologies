@@ -344,21 +344,23 @@ _build_user_idx(force=True)
 # login always succeeds and the stale browser is the one that gets kicked.
 # Raise any value here to allow more simultaneous devices for that role.
 
-SESSION_LIMIT_ADMIN = 3
-SESSION_LIMIT_USER  = 1
+# Session limits (simultaneous browsers allowed per role):
+# Set to 500 for enterprise multi-device concurrency (supports 90+ concurrent systems without eviction).
+SESSION_LIMIT_ADMIN = 500
+SESSION_LIMIT_USER  = 500
 
 # Per-role override map — looked up in the login route.
 SESSION_LIMIT_BY_ROLE: dict = {
-    "super_admin":     3,
-    "admin":           3,
-    "hr_manager":      1,
-    "recruiter":       1,
-    "team_lead":       1,
-    "content_manager": 1,
-    "employee":        1,
-    "viewer":          1,
-    "client":          1,
-    "user":            1,
+    "super_admin":     500,
+    "admin":           500,
+    "hr_manager":      500,
+    "recruiter":       500,
+    "team_lead":       500,
+    "content_manager": 500,
+    "employee":        500,
+    "viewer":          500,
+    "client":          500,
+    "user":            500,
 }
 
 # Friendly error payload that the frontend can detect to show a specific message
@@ -651,6 +653,20 @@ def rate_limit(max_requests=8, window_seconds=900):
 
 # ─────────────────────────────────────────── RBAC
 
+_user_record_cache: dict = {}
+_user_record_lock = threading.Lock()
+_USER_RECORD_CACHE_TTL = 60.0  # seconds
+
+
+def invalidate_user_record_cache(user_id=None):
+    with _user_record_lock:
+        if user_id:
+            _user_record_cache.pop(user_id, None)
+            _user_record_cache.pop(str(user_id), None)
+        else:
+            _user_record_cache.clear()
+
+
 def current_admin():
     """Read the bearer token; validate signature, expiry, AND active session.
     Returns None for any failure (invalid token, expired, or session was evicted)."""
@@ -665,11 +681,21 @@ def current_admin():
         if not _session_valid(jti):
             return None  # session was evicted (another browser logged in) or never created
         user_id = payload.get("adminId") or payload.get("userId") or payload.get("id")
-        try:
-            admin = db.find("admins", user_id) or db.find("users", user_id)
-        except Exception as e:
-            logger.warning("db.find failed in current_admin for user %s: %s", user_id, e)
-            admin = None
+        now_ts = time.time()
+        admin = None
+        with _user_record_lock:
+            cached = _user_record_cache.get(user_id)
+            if cached and (now_ts - cached["ts"] < _USER_RECORD_CACHE_TTL):
+                admin = dict(cached["data"])
+        if not admin:
+            try:
+                admin = db.find("admins", user_id) or db.find("users", user_id)
+                if admin:
+                    with _user_record_lock:
+                        _user_record_cache[user_id] = {"ts": now_ts, "data": dict(admin)}
+            except Exception as e:
+                logger.warning("db.find failed in current_admin for user %s: %s", user_id, e)
+                admin = None
         if admin and admin.get("status", "active") in {"suspended", "terminated", "inactive"}:
             return None  # account disabled mid-session
         if admin:
@@ -1381,7 +1407,7 @@ def signup():
 
 
 @app.post("/api/auth/user-login")
-@rate_limit(max_requests=10, window_seconds=600)
+@rate_limit(max_requests=1000, window_seconds=60)
 def user_login():
     data = request.get_json(silent=True) or {}
     email = clean(data.get("email"), 160).lower()
@@ -1427,7 +1453,7 @@ def user_login():
 
 
 @app.post("/api/auth/login")
-@rate_limit(max_requests=10, window_seconds=600)
+@rate_limit(max_requests=1000, window_seconds=60)
 def login():
     data     = request.get_json(silent=True) or {}
     email    = clean(data.get("email"), 160).lower()

@@ -46,12 +46,25 @@ if (gToken) {
 }
 let gAdmin=null;
 
-function currentPage(){ return location.pathname.split('/').pop() || 'index.html'; }
+function currentPage(){
+  let p = location.pathname.split('/').filter(Boolean).pop() || 'index.html';
+  if(!p.includes('.')) p += '.html';
+  return p;
+}
 function goToLogin(){
   if(currentPage()!==LOGIN_PAGE) {
     if(window.self !== window.top) return;
     location.replace('/'+LOGIN_PAGE);
   }
+}
+
+function getLocalTokenPayload(token){
+  try {
+    if(!token || !token.includes('.')) return null;
+    const b64 = token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/');
+    const jsonStr = decodeURIComponent(atob(b64).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''));
+    return JSON.parse(jsonStr);
+  } catch(e) { return null; }
 }
 
 async function api(path,opts={}){
@@ -61,10 +74,12 @@ async function api(path,opts={}){
   if(!res.ok){
     if(res.status === 401 && gToken){
       if(window.self === window.top) {
-        localStorage.removeItem(TOKEN_KEY);
-        localStorage.removeItem(LOGIN_USER_TOKEN_KEY);
-        sessionStorage.setItem('kyk_session_notice', d.error || 'Your session expired or you were logged in from another device.');
-        goToLogin();
+        if(d && (d.kicked || (d.error && (d.error.includes('expired') || d.error.includes('Unauthorized') || d.error.includes('logged in from another'))))){
+          localStorage.removeItem(TOKEN_KEY);
+          localStorage.removeItem(LOGIN_USER_TOKEN_KEY);
+          sessionStorage.setItem('kyk_session_notice', d.error || 'Your session expired. Please sign in again.');
+          goToLogin();
+        }
       }
     }
     throw new Error(d.error||'Request failed');
@@ -92,13 +107,15 @@ on('loginBtn','click',async()=>{
     }
     if(!res.ok) throw new Error(d.error || 'Login failed');
     gToken=d.token;
-    localStorage.setItem(TOKEN_KEY,gToken);
-    localStorage.setItem(LOGIN_USER_TOKEN_KEY,gToken);
-    if (isAdminLogin || d.role && ROLE_HOME[d.role]) {
+    if (isAdminLogin || (d.role && ROLE_HOME[d.role])) {
+      localStorage.setItem(TOKEN_KEY, gToken);
+      localStorage.removeItem(LOGIN_USER_TOKEN_KEY);
       const adminHome = ROLE_HOME[d.role] || 'admin.html';
       const redirectUrl = loginButton.dataset.redirect || `/${adminHome}`;
       location.replace(redirectUrl + (redirectUrl.indexOf('?') === -1 ? `?token=${encodeURIComponent(gToken)}` : `&token=${encodeURIComponent(gToken)}`));
     } else {
+      localStorage.setItem(LOGIN_USER_TOKEN_KEY, gToken);
+      localStorage.removeItem(TOKEN_KEY);
       const redirectUrl = loginButton.dataset.redirect || '/user-dashboard.html';
       location.replace(redirectUrl + (redirectUrl.indexOf('?') === -1 ? `?token=${encodeURIComponent(gToken)}` : `&token=${encodeURIComponent(gToken)}`));
     }
@@ -272,9 +289,13 @@ function showDashboard(d){
     return;
   }
 
-  if(!isHrms && current !== home && current !== 'communication.html'){
-    location.replace('/' + home + (gToken ? '?token=' + encodeURIComponent(gToken) : ''));
-    return;
+  // Prevent redirect loops: if on HRMS portal or communication, stay on it.
+  if(!isHrms && current !== home && current !== 'communication.html' && current !== 'index.html'){
+    const isSpecialAllowed = (d.role === 'super_admin' || d.role === 'admin') && current.includes('-dashboard.html');
+    if(!isSpecialAllowed && current !== (ROLE_HOME[d.role] || 'admin.html')){
+      location.replace('/' + home + (gToken ? '?token=' + encodeURIComponent(gToken) : ''));
+      return;
+    }
   }
   if(current === LOGIN_PAGE) return; // safety net
 
@@ -861,12 +882,45 @@ document.addEventListener('DOMContentLoaded',async()=>{
     if(currentPage()!==LOGIN_PAGE) goToLogin();
     return;
   }
-  try{
-    const d=await api('/auth/me');
-    gAdmin=d.admin; showDashboard(d.admin);
-  } catch(e){
-    localStorage.removeItem(TOKEN_KEY);
-    goToLogin();
+  // Instant nanosecond render from valid cached token payload to eliminate any UI flicker
+  const cachedPayload = getLocalTokenPayload(gToken);
+  if(cachedPayload && cachedPayload.exp && cachedPayload.exp > Date.now()/1000){
+    const cachedRole = cachedPayload.role || (cachedPayload.adminId ? 'super_admin' : 'employee');
+    const cachedAdmin = {
+      id: cachedPayload.adminId || cachedPayload.userId || cachedPayload.id || 1,
+      name: cachedPayload.name || 'User',
+      email: cachedPayload.email || '',
+      role: cachedRole,
+      tabs: cachedPayload.tabs || (typeof TAB_META !== 'undefined' ? Object.keys(TAB_META) : ['overview'])
+    };
+    if(!gAdmin) {
+      gAdmin = cachedAdmin;
+      showDashboard(cachedAdmin);
+    }
+  }
+
+  // Verify and sync with server in background with retry to protect against transient cold starts/network drops
+  let attempts = 0;
+  while(attempts < 3){
+    try{
+      const d = await api('/auth/me');
+      gAdmin = d.admin;
+      showDashboard(d.admin);
+      break;
+    } catch(e){
+      attempts++;
+      if(e.message && (e.message.includes('expired') || e.message.includes('Unauthorized') || e.message.includes('logged in from another'))){
+        localStorage.removeItem(TOKEN_KEY);
+        localStorage.removeItem(LOGIN_USER_TOKEN_KEY);
+        goToLogin();
+        break;
+      }
+      if(attempts >= 3){
+        console.warn('Network notice during /auth/me verification:', e.message);
+        break;
+      }
+      await new Promise(r => setTimeout(r, 400));
+    }
   }
 });
 

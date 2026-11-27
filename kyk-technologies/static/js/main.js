@@ -352,7 +352,7 @@ function renderAuthNav(loggedIn, dashboardPath, currentRole, token) {
     dashLink.classList.remove("auth-control-hidden");
     dashLink.style.display = "inline-flex";
 
-    const canAccessHrms = Boolean(!getUserToken() && currentRole && HRMS_ALLOWED_ROLES.has(currentRole));
+    const canAccessHrms = Boolean(currentRole && HRMS_ALLOWED_ROLES.has(currentRole));
     let hrmsLink = navCta.querySelector(".hrms-portal-link");
     if (canAccessHrms) {
       if (!hrmsLink) {
@@ -465,12 +465,13 @@ async function updateAuthNavigation() {
     // Validate with backend to ensure session was not revoked
     fetch(`${API}/auth/me`, { headers: { Authorization: `Bearer ${adminToken}` } })
       .then(r => {
-        if (!r.ok) {
+        if (r.status === 401) {
           localStorage.removeItem(ADMIN_TOKEN_KEY);
           localStorage.removeItem(ROLE_CACHE_KEY);
           renderAuthNav(false);
           return null;
         }
+        if (!r.ok) return null;
         return r.json();
       })
       .then(data => {
@@ -490,11 +491,12 @@ async function updateAuthNavigation() {
 
     fetch(`${API}/auth/user/me`, { headers: { Authorization: `Bearer ${userToken}` } })
       .then(r => {
-        if (!r.ok) {
+        if (r.status === 401) {
           localStorage.removeItem(USER_TOKEN_KEY);
           renderAuthNav(false);
           return null;
         }
+        if (!r.ok) return null;
         return r.json();
       })
       .then(data => {
@@ -604,10 +606,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const _cached = (() => { try { return JSON.parse(localStorage.getItem("kyk_admin_role_cache") || "null"); } catch(e) { return null; } })();
 
-  if (!_at || _ut || (_cached && !HRMS_ALLOWED_ROLES.has(_cached.role))) {
-
+  const _role = (_cached && _cached.role) || (parseTokenPayload(_at) || {}).role || "";
+  if (!_at || (_role && !HRMS_ALLOWED_ROLES.has(_role))) {
     document.querySelectorAll(".hrms-portal-link, a[href*='hrms-portal'], .hrms-portal-btn").forEach(el => el.remove());
-
   }
 
 
