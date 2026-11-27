@@ -41,6 +41,9 @@ from urllib.request import Request, urlopen
 import urllib.parse
 from zoneinfo import ZoneInfo
 import threading
+import logging
+
+logger = logging.getLogger("kyk")
 
 from flask import Flask, jsonify, request, send_from_directory, abort
 from werkzeug.middleware.proxy_fix import ProxyFix

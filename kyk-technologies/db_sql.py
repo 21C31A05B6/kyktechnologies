@@ -104,12 +104,12 @@ try:
 
     _engine = create_engine(
         DATABASE_URL,
-        pool_pre_ping=False,
+        pool_pre_ping=True,
         future=True,
         pool_size=25,
         max_overflow=50,
         pool_timeout=25,
-        pool_recycle=600,   # recycle connections every 10 min
+        pool_recycle=120,   # recycle connections every 2 min
         connect_args=connect_args,
     )
 except Exception as e:
