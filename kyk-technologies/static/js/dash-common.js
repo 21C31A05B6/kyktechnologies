@@ -759,7 +759,7 @@ function ensureRolePanels(tabs){
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
           <input id="presenceSearch" placeholder="Search name or role…" style="padding:6px 12px;border-radius:8px;border:1px solid var(--glass-border);background:var(--bg-card);color:var(--text);font-size:0.85rem;width:200px;"/>
-          <button class="btn btn-outline btn-sm" id="presenceRefreshBtn" onclick="loadPresence()">↻ Refresh</button>
+          <button class="btn btn-outline btn-sm" id="presenceRefreshBtn" onclick="refreshPresence()">↻ Refresh</button>
         </div>
       </div>
       <div id="presencePermissionNote" style="display:none;padding:10px 14px;margin-bottom:12px;border-radius:10px;background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.3);color:#fbbf24;font-size:0.85rem;">
@@ -4514,6 +4514,23 @@ const PRESENCE_VIEW_ROLES = new Set(['super_admin','admin','hr_manager','hr']);
 
 let _presenceAutoRefresh = null;
 
+async function refreshPresence(){
+  const btn = $('presenceRefreshBtn');
+  if(btn){ btn.disabled = true; btn.textContent = '↻ Refreshing…'; }
+  try{
+    if(gToken && !document.hidden){
+      await fetch('/api/presence/heartbeat', {
+        method:'POST',
+        headers:{'Authorization':'Bearer '+gToken,'Content-Type':'application/json'},
+        body:JSON.stringify({ event:'online' })
+      }).catch(()=>{});
+    }
+  }catch(_){}
+  await loadPresence();
+  if(btn){ btn.disabled = false; btn.textContent = '↻ Refresh'; }
+}
+window.refreshPresence = refreshPresence;
+
 async function loadPresence(){
   const tbody  = $('presenceBody');
   const badge  = $('presenceOnlineCount');
@@ -4534,6 +4551,17 @@ async function loadPresence(){
     return;
   }
   if(note) note.style.display = 'none';
+
+  // Proactively ping heartbeat so the viewer is marked online fresh
+  try {
+    if(gToken && !document.hidden){
+      fetch('/api/presence/heartbeat', {
+        method:'POST',
+        headers:{'Authorization':'Bearer '+gToken,'Content-Type':'application/json'},
+        body:JSON.stringify({ event:'online' })
+      }).catch(()=>{});
+    }
+  } catch(_) {}
 
   tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-muted);">Loading live presence data…</td></tr>`;
   try{
@@ -4571,9 +4599,10 @@ async function loadPresence(){
         : (activeMin > 0 ? `${activeMin}m` : '—');
       const roleLabel = (u.role||'').replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
       const uid = u.adminId || u.id;
+      const safeName = (u.name||u.email||'Unknown').replace(/'/g, "\\'");
       return `<tr>
         <td>
-          <a href="javascript:void(0)" onclick="openPresenceLog('${uid}','${esc(u.name||u.email)}')" style="color:var(--orange);font-weight:600;text-decoration:none;cursor:pointer;" title="Click to view full daily timeline">
+          <a href="javascript:void(0)" onclick="openPresenceLog('${uid}','${safeName}')" style="color:var(--orange);font-weight:600;text-decoration:none;cursor:pointer;" title="Click to view full daily timeline">
             ${esc(u.name||u.email||'Unknown')}
           </a>
         </td>
@@ -4582,7 +4611,7 @@ async function loadPresence(){
         <td><span class="presence-status-badge ${statusCls}"><span class="presence-dot ${statusCls}"></span>${statusTxt}</span></td>
         <td style="color:var(--text-muted);font-size:0.8rem;">${lastSeen}</td>
         <td style="color:var(--text-muted);">${activeStr}</td>
-        <td><button class="btn btn-outline btn-sm" onclick="openPresenceLog('${uid}','${esc(u.name||u.email)}')">View Log</button></td>
+        <td><button class="btn btn-outline btn-sm" onclick="openPresenceLog('${uid}','${safeName}')">View Log</button></td>
       </tr>`;
     }).join('');
 
@@ -4606,14 +4635,18 @@ function _fmtPresenceTime(iso){
 
 async function openPresenceLog(userId, name){
   if(!userId) return;
+  if(!$('hrmsModalOverlay')){
+    ensureTopBarAndModals();
+  }
   const today = new Date().toISOString().slice(0,10);
+  const safeName = String(name||'User').replace(/'/g, "\\'");
   openHrmsModal(`📋 Activity Log — ${esc(name)}`, `
     <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;">
       <label style="font-size:0.85rem;color:var(--text-muted);">Date:</label>
       <input type="date" id="presenceLogDate" value="${today}" max="${today}"
         style="padding:5px 10px;border-radius:8px;border:1px solid var(--glass-border);background:var(--bg-card);color:var(--text);"
-        onchange="fetchPresenceLog('${userId}','${esc(name)}')"/>
-      <button class="btn btn-outline btn-sm" onclick="fetchPresenceLog('${userId}','${esc(name)}')">Load</button>
+        onchange="fetchPresenceLog('${userId}','${safeName}')"/>
+      <button class="btn btn-outline btn-sm" onclick="fetchPresenceLog('${userId}','${safeName}')">Load</button>
     </div>
     <div id="presenceLogContent" style="max-height:420px;overflow-y:auto;">
       <div style="text-align:center;padding:24px;color:var(--text-muted);">Loading…</div>
@@ -4637,7 +4670,11 @@ async function fetchPresenceLog(userId, name){
       : (totalSec > 0 ? `${totalSec}s` : '0m');
 
     if(!logs.length){
-      content.innerHTML = `<div style="text-align:center;padding:32px;color:var(--text-muted);">No activity recorded for ${date}.</div>`;
+      content.innerHTML = `
+        <div style="text-align:center;padding:32px;color:var(--text-muted);">
+          No activity recorded for <strong>${date}</strong>.
+          <div style="font-size:0.8rem;margin-top:8px;">Activity is recorded when this user logs in, uses the portal, or logs out.</div>
+        </div>`;
       return;
     }
 

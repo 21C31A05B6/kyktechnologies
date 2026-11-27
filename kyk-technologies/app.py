@@ -1443,6 +1443,17 @@ def user_login():
     if hasattr(db, "record_login"):
         db.record_login(user["id"], role="user", ip=request.remote_addr or "")
     audit(user, "login")
+    try:
+        _update_presence_cache(
+            admin_id=user["id"],
+            name=user.get("name") or user.get("email", ""),
+            email=user.get("email", ""),
+            role=user.get("role", "user"),
+            department=user.get("department", ""),
+            event="online",
+        )
+    except Exception:
+        pass
     return jsonify({
         "token": token,
         "name": user.get("name", "User"),
@@ -1500,6 +1511,17 @@ def login():
         ua=request.headers.get("User-Agent", ""),
         exp=exp,
     )
+    try:
+        _update_presence_cache(
+            admin_id=admin["id"],
+            name=admin.get("name") or admin.get("email", ""),
+            email=admin.get("email", ""),
+            role=role,
+            department=admin.get("department", ""),
+            event="online",
+        )
+    except Exception:
+        pass
     return jsonify({
         "token": token,
         "name":  admin.get("name", "Admin"),
@@ -1518,6 +1540,23 @@ def logout():
         jti = payload.get("jti", "")
         if jti:
             _revoke_session(jti)
+        try:
+            uid = payload.get("adminId") or payload.get("userId") or payload.get("id")
+            admin = db.find("admins", uid) or db.find("users", uid) if uid else None
+            email = (admin.get("email") if admin else payload.get("email")) or ""
+            name = (admin.get("name") if admin else payload.get("name")) or email or "User"
+            role = (admin.get("role") if admin else payload.get("role")) or "super_admin"
+            dept = (admin.get("department") if admin else "") or ""
+            _update_presence_cache(
+                admin_id=uid,
+                name=name,
+                email=email,
+                role=role,
+                department=dept,
+                event="offline",
+            )
+        except Exception:
+            pass
     return jsonify({"message": "Logged out."})
 
 
@@ -1531,6 +1570,23 @@ def user_logout():
         jti = payload.get("jti", "")
         if jti:
             _revoke_session(jti)
+        try:
+            uid = payload.get("userId") or payload.get("adminId") or payload.get("id")
+            user = db.find("users", uid) or db.find("admins", uid) if uid else None
+            email = (user.get("email") if user else payload.get("email")) or ""
+            name = (user.get("name") if user else payload.get("name")) or email or "User"
+            role = (user.get("role") if user else payload.get("role")) or "user"
+            dept = (user.get("department") if user else "") or ""
+            _update_presence_cache(
+                admin_id=uid,
+                name=name,
+                email=email,
+                role=role,
+                department=dept,
+                event="offline",
+            )
+        except Exception:
+            pass
     return jsonify({"message": "Logged out."})
 
 
@@ -3516,9 +3572,51 @@ def admin_presence():
     from datetime import datetime
     now_dt = datetime.now(IST)
 
+    # Immediately mark the requesting admin as online so they never appear offline to themselves
+    requester = current_admin()
+    if requester:
+        try:
+            req_uid = requester.get("id") or requester.get("adminId") or requester.get("userId")
+            _update_presence_cache(
+                admin_id=req_uid,
+                name=requester.get("name") or requester.get("email", ""),
+                email=requester.get("email", ""),
+                role=requester.get("role", "super_admin"),
+                department=requester.get("department", ""),
+                event="online",
+            )
+        except Exception:
+            pass
+
     admins = db.read("admins") or []
     users = db.read("users") or []
     employees = db.read("employees") or []
+    all_logs = db.read("presence_logs") or []
+
+    # Build index of latest logs per user to support server cold restarts
+    today_str = _today_ist()
+    latest_log_by_id = {}
+    latest_log_by_email = {}
+    logs_by_id_today = {}
+    logs_by_email_today = {}
+
+    for l in all_logs:
+        aid = str(l.get("adminId") or l.get("userId") or "")
+        aemail = (l.get("adminEmail") or "").strip().lower()
+        ts = l.get("timestamp") or ""
+        ldate = l.get("date") or ""
+
+        if aid:
+            if aid not in latest_log_by_id or (ts > (latest_log_by_id[aid].get("timestamp") or "")):
+                latest_log_by_id[aid] = l
+            if ldate == today_str:
+                logs_by_id_today.setdefault(aid, []).append(l)
+
+        if aemail:
+            if aemail not in latest_log_by_email or (ts > (latest_log_by_email[aemail].get("timestamp") or "")):
+                latest_log_by_email[aemail] = l
+            if ldate == today_str:
+                logs_by_email_today.setdefault(aemail, []).append(l)
 
     emp_by_email = {e.get("email", "").lower().strip(): e for e in employees if e.get("email")}
     emp_by_uid = {str(e.get("userId") or e.get("user_id") or ""): e for e in employees if e.get("userId") or e.get("user_id")}
@@ -3545,19 +3643,44 @@ def admin_presence():
         # Lookup in presence cache (by ID or email)
         entry = cache_copy.get(pid) or cache_copy.get(str(pid)) or (cache_copy.get(email) if email else {}) or {}
 
+        # Fallback to database presence_logs if cache is missing or cold
+        fallback_log = latest_log_by_id.get(str(pid)) or (latest_log_by_email.get(email) if email else None)
+
+        last_seen = entry.get("lastSeen") or (fallback_log.get("timestamp") if fallback_log else None)
+        last_online = entry.get("lastOnline") or (fallback_log.get("timestamp") if fallback_log and fallback_log.get("event") == "online" else None)
+        last_offline = entry.get("lastOffline") or (fallback_log.get("timestamp") if fallback_log and fallback_log.get("event") in ("offline", "screen_off") else None)
+
         is_online = entry.get("status") == "online"
-        # If no heartbeat received in the last 75 seconds, mark offline automatically
-        if is_online and entry.get("lastSeen"):
+        # If cache had no active entry, but fallback log has an online event within 75s, mark online
+        if not is_online and fallback_log and fallback_log.get("event") == "online" and last_seen:
             try:
-                dt_seen = datetime.fromisoformat(entry["lastSeen"])
+                dt_seen = datetime.fromisoformat(last_seen)
+                if (now_dt - dt_seen).total_seconds() <= 75:
+                    is_online = True
+            except Exception:
+                pass
+
+        # If cache said online, but last heartbeat was > 75s ago, mark offline
+        if is_online and last_seen:
+            try:
+                dt_seen = datetime.fromisoformat(last_seen)
                 if (now_dt - dt_seen).total_seconds() > 75:
                     is_online = False
             except Exception:
                 pass
 
         status_str = "online" if is_online else "offline"
-        last_online = entry.get("lastOnline")
-        today_active = _get_today_active_seconds(pid, email, is_online, last_online)
+
+        # Calculate today active seconds from logs + live session
+        today_logs = logs_by_id_today.get(str(pid)) or (logs_by_email_today.get(email) if email else None) or []
+        today_active = sum(r.get("sessionDurationSeconds") or 0 for r in today_logs if (r or {}).get("event") in ("offline", "screen_off"))
+        if is_online and last_online:
+            try:
+                t_on = datetime.fromisoformat(last_online)
+                live_sec = max(0, int((now_dt - t_on).total_seconds()))
+                today_active += live_sec
+            except Exception:
+                pass
 
         result.append({
             "adminId":           pid,
@@ -3567,9 +3690,9 @@ def admin_presence():
             "role":              role,
             "department":        html.escape(dept),
             "status":            status_str,
-            "lastSeen":          entry.get("lastSeen"),
+            "lastSeen":          last_seen,
             "lastOnline":        last_online,
-            "lastOffline":       entry.get("lastOffline"),
+            "lastOffline":       last_offline,
             "todayActiveSeconds": today_active,
         })
 
@@ -3582,14 +3705,40 @@ def admin_presence():
 @role_required(*PRESENCE_VIEW_ROLES)
 def admin_presence_log(user_id):
     """Return full daily presence log for a user. Restricted to PRESENCE_VIEW_ROLES."""
+    from datetime import datetime
+    now_dt = datetime.now(IST)
     date = request.args.get("date", _today_ist())
+
+    # Find the target user's records to get all possible IDs and emails
+    target_email = ""
+    target_ids = {str(user_id)}
+    try:
+        user_record = db.find("admins", user_id) or db.find("users", user_id) or db.find("employees", user_id)
+        if not user_record:
+            for rec in (db.read("admins") or []) + (db.read("users") or []) + (db.read("employees") or []):
+                if str(rec.get("id")) == str(user_id) or str(rec.get("userId")) == str(user_id):
+                    user_record = rec
+                    break
+        if user_record:
+            target_email = (user_record.get("email") or "").strip().lower()
+            if user_record.get("id"):
+                target_ids.add(str(user_record.get("id")))
+            if user_record.get("userId"):
+                target_ids.add(str(user_record.get("userId")))
+            if user_record.get("adminId"):
+                target_ids.add(str(user_record.get("adminId")))
+    except Exception:
+        pass
+
     try:
         all_logs = db.read("presence_logs") or []
         user_logs = [
             r for r in all_logs
-            if (str(r.get("adminId")) == str(user_id) or str(r.get("userId")) == str(user_id))
-            and r.get("date") == date
+            if (str(r.get("adminId") or "") in target_ids or str(r.get("userId") or "") in target_ids
+                or (target_email and (r.get("adminEmail") or "").strip().lower() == target_email))
         ]
+        if date:
+            user_logs = [r for r in user_logs if r.get("date") == date]
     except Exception:
         user_logs = []
 
@@ -3601,6 +3750,15 @@ def admin_presence_log(user_id):
         for r in user_logs
         if r.get("event") in ("offline", "screen_off")
     )
+
+    # If the user is currently online and latest event today is online, add the live active duration
+    if user_logs and user_logs[-1].get("event") == "online":
+        try:
+            t_on = datetime.fromisoformat(user_logs[-1]["timestamp"])
+            total_active += max(0, int((now_dt - t_on).total_seconds()))
+        except Exception:
+            pass
+
     return jsonify({"logs": user_logs, "totalActiveSeconds": total_active, "date": date})
 
 
