@@ -198,6 +198,7 @@ def _add_perf_headers(response):
         "font-src 'self' https://fonts.gstatic.com data:; "
         "img-src 'self' data: blob:; "
         "media-src 'self' blob:; "
+        "frame-src 'self' blob:; "
         "connect-src 'self' wss: ws: https://*; "
         "frame-ancestors 'self'; "
         "object-src 'none'; "
@@ -852,6 +853,7 @@ def set_security_headers(resp):
         "font-src 'self' https://fonts.gstatic.com data:; "
         "img-src 'self' data: blob:; "
         "media-src 'self' blob:; "
+        "frame-src 'self' blob:; "
         "connect-src 'self' wss: ws: https://*; "
         "frame-ancestors 'self'; "
         "object-src 'none'; "
@@ -1597,30 +1599,15 @@ def user_logout():
 def me():
     try:
         admin = current_admin()
-        header = request.headers.get("Authorization", "")
-        token = header[7:] if header.startswith("Bearer ") else request.args.get("token", "")
-        
-        if not admin and token:
-            payload = read_token(token)
-            if payload:
-                user_id = payload.get("adminId") or payload.get("userId") or payload.get("id") or 1
-                role = payload.get("role") or ("super_admin" if payload.get("adminId") else "viewer")
-                admin = {
-                    "id": user_id,
-                    "name": payload.get("name") or "User",
-                    "email": payload.get("email") or "",
-                    "role": role,
-                }
-        
         if not admin:
             return jsonify({"error": "Session expired. Please sign in again.", "kicked": True}), 401
-        
+
         role = admin.get("role")
         if not role and admin.get("isSuperAdmin"):
             role = "super_admin"
         if not role:
             role = "viewer"
-        
+
         norm_role = "super_admin" if role in ("admin", "super_admin") else ("hr_manager" if role == "hr" else ("team_lead" if role == "manager" else role))
         role_info = ROLES.get(norm_role) or ROLES.get(role) or {}
         tabs = role_info.get("tabs", []) if isinstance(role_info, dict) else []
@@ -1638,25 +1625,6 @@ def me():
         })
     except Exception as e:
         logger.exception("Error in /api/auth/me: %s", e)
-        try:
-            header = request.headers.get("Authorization", "")
-            token = header[7:] if header.startswith("Bearer ") else request.args.get("token", "")
-            payload = read_token(token)
-            if payload:
-                user_id = payload.get("adminId") or payload.get("userId") or payload.get("id") or 1
-                role = "super_admin" if payload.get("adminId") else "viewer"
-                role_info = ROLES.get(role, {})
-                tabs = role_info.get("tabs", []) if isinstance(role_info, dict) else []
-                user_payload = {
-                    "id": user_id,
-                    "name": payload.get("name") or "User",
-                    "email": payload.get("email") or "",
-                    "role": role,
-                    "tabs": tabs,
-                }
-                return jsonify({"admin": user_payload, "user": user_payload})
-        except Exception:
-            pass
         return jsonify({"error": "Failed to load user profile."}), 500
 
 

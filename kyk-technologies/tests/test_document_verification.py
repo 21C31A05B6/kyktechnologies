@@ -151,3 +151,51 @@ def test_document_upload_review_reject_reupload_approve(client):
     final_aadhaar = next(c for c in final_data["checklist"] if c["type"] == "Aadhaar Card")
     assert final_aadhaar["status"] == "approved"
     assert final_aadhaar["isApproved"] is True
+
+
+def test_uploaded_document_view_and_revoked_session(client):
+    """Verify both uploader and admin can view uploaded files via Bearer auth and
+    that revoked/kicked sessions are rejected consistently on /api/auth/me and /api/admin/files/."""
+    emp_token, _ = login(client, "employee@kyktechnologies.com", "Emp@12345")
+    emp_headers = {"Authorization": f"Bearer {emp_token}"}
+
+    admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    pdf_bytes = b"%PDF-1.4 sample pan card bytes"
+    upload_res = client.post(
+        "/api/documents/upload",
+        headers=emp_headers,
+        data={
+            "file": (io.BytesIO(pdf_bytes), "pan_card.pdf"),
+            "docType": "PAN Card",
+            "title": "PAN Card",
+            "category": "identity",
+        },
+        content_type="multipart/form-data",
+    )
+    assert upload_res.status_code == 201, upload_res.get_data(as_text=True)
+    file_url = upload_res.get_json()["fileUrl"]
+    assert file_url.startswith("/api/admin/files/")
+
+    # Uploader (employee) can view their uploaded file via Bearer header
+    emp_view = client.get(file_url, headers=emp_headers)
+    assert emp_view.status_code == 200
+    assert emp_view.data == pdf_bytes
+
+    # Admin can view the employee's uploaded file via Bearer header
+    admin_view = client.get(file_url, headers=admin_headers)
+    assert admin_view.status_code == 200
+    assert admin_view.data == pdf_bytes
+
+    # Revoking/logging out the employee session must reject both /api/auth/me and file access
+    logout_res = client.post("/api/auth/logout", headers=emp_headers)
+    assert logout_res.status_code == 200
+
+    me_after = client.get("/api/auth/me", headers=emp_headers)
+    assert me_after.status_code == 401
+    assert me_after.get_json().get("kicked") is True
+
+    file_after = client.get(file_url, headers=emp_headers)
+    assert file_after.status_code == 401
+    assert file_after.get_json().get("kicked") is True

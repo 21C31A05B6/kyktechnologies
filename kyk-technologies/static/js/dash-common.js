@@ -23,6 +23,19 @@ const TOKEN_KEY='kyk_admin_token';
 const LOGIN_USER_TOKEN_KEY='kyk_user_token';
 const LOGIN_PAGE='login.html';
 
+function getLocalTokenPayload(token){
+  try {
+    if(!token || !token.includes('.')) return null;
+    const b64 = token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/');
+    const jsonStr = decodeURIComponent(atob(b64).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''));
+    return JSON.parse(jsonStr);
+  } catch(e) { return null; }
+}
+
+function _tokenUid(p){
+  return p ? (p.adminId ?? p.userId ?? p.id ?? null) : null;
+}
+
 const urlToken = new URLSearchParams(window.location.search).get('token') || '';
 let parentToken = '';
 try {
@@ -37,13 +50,40 @@ try {
   }
 } catch(e) {}
 
-let gToken = urlToken || localStorage.getItem(TOKEN_KEY) || localStorage.getItem(LOGIN_USER_TOKEN_KEY) || parentToken || openerToken || '';
+const storedToken = localStorage.getItem(TOKEN_KEY) || localStorage.getItem(LOGIN_USER_TOKEN_KEY) || '';
+let gToken = urlToken || storedToken || parentToken || openerToken || '';
+if (urlToken && storedToken && urlToken !== storedToken) {
+  const urlP = getLocalTokenPayload(urlToken);
+  const stP = getLocalTokenPayload(storedToken);
+  const nowSec = Date.now() / 1000;
+  if (stP && stP.exp && stP.exp > nowSec) {
+    if (!urlP || !urlP.exp || urlP.exp <= nowSec || (_tokenUid(urlP) === _tokenUid(stP) && stP.exp > urlP.exp)) {
+      gToken = storedToken;
+    }
+  }
+}
 if (gToken) {
   try {
     localStorage.setItem(TOKEN_KEY, gToken);
     localStorage.setItem(LOGIN_USER_TOKEN_KEY, gToken);
   } catch(e) {}
 }
+if (urlToken && window.history && window.history.replaceState) {
+  try {
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('token');
+    window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+  } catch(e) {}
+}
+window.addEventListener('storage', (ev) => {
+  if (ev.key === TOKEN_KEY && ev.newValue && ev.newValue !== gToken) {
+    const curP = getLocalTokenPayload(gToken);
+    const newP = getLocalTokenPayload(ev.newValue);
+    if (!curP || _tokenUid(curP) === _tokenUid(newP)) {
+      gToken = ev.newValue;
+    }
+  }
+});
 let gAdmin=null;
 
 function currentPage(){
@@ -58,17 +98,147 @@ function goToLogin(){
   }
 }
 
-function getLocalTokenPayload(token){
-  try {
-    if(!token || !token.includes('.')) return null;
-    const b64 = token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/');
-    const jsonStr = decodeURIComponent(atob(b64).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''));
-    return JSON.parse(jsonStr);
-  } catch(e) { return null; }
+function _fresherTokenForCurrentUser(){
+  const curP = getLocalTokenPayload(gToken);
+  const curUid = _tokenUid(curP);
+  const candidates = [localStorage.getItem(TOKEN_KEY), localStorage.getItem(LOGIN_USER_TOKEN_KEY)].filter(Boolean);
+  const nowSec = Date.now() / 1000;
+  for(const tok of candidates){
+    if(tok === gToken) continue;
+    const p = getLocalTokenPayload(tok);
+    if(p && (!p.exp || p.exp > nowSec) && (curUid === null || _tokenUid(p) === curUid)){
+      return tok;
+    }
+  }
+  return '';
 }
 
+async function openProtectedFile(fileUrl, opts={}){
+  if(!fileUrl) return;
+  if(/^https?:\/\//i.test(fileUrl) && !fileUrl.startsWith(location.origin)){
+    window.open(fileUrl, '_blank', 'noopener');
+    return;
+  }
+  const download = Boolean(opts.download);
+  const filename = opts.filename || fileUrl.split('/').pop().split('?')[0] || 'document';
+  let fetchUrl = fileUrl;
+  if(download){
+    fetchUrl += (fetchUrl.includes('?') ? '&' : '?') + 'download=1';
+  }
+
+  let win = null;
+  if(!download){
+    try {
+      win = window.open('', '_blank');
+      if(win && win.document){
+        win.document.title = 'Loading ' + filename + '…';
+        win.document.body.innerHTML = '<div style="font-family:system-ui,sans-serif;background:#0a0d14;color:#e6eaf2;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">Loading file…</div>';
+      }
+    } catch(_){ win = null; }
+  }
+
+  const doFetch = (tok) => fetch(fetchUrl, {
+    headers: tok ? { 'Authorization': 'Bearer ' + tok } : {}
+  });
+
+  try {
+    let activeToken = gToken || localStorage.getItem(TOKEN_KEY) || localStorage.getItem(LOGIN_USER_TOKEN_KEY) || '';
+    let res = await doFetch(activeToken);
+    if(res.status === 401){
+      const fresher = _fresherTokenForCurrentUser();
+      if(fresher){
+        gToken = fresher;
+        res = await doFetch(fresher);
+      }
+    }
+
+    if(!res.ok){
+      let errData = {};
+      try { errData = await res.json(); } catch(_){}
+      if(win){ try { win.close(); } catch(_){} }
+      if(res.status === 401 && activeToken && window.self === window.top){
+        if(errData && (errData.kicked || (errData.error && (errData.error.includes('expired') || errData.error.includes('Unauthorized') || errData.error.includes('logged in from another'))))){
+          localStorage.removeItem(TOKEN_KEY);
+          localStorage.removeItem(LOGIN_USER_TOKEN_KEY);
+          sessionStorage.setItem('kyk_session_notice', errData.error || 'Your session expired. Please sign in again.');
+          goToLogin();
+          return;
+        }
+      }
+      alert(errData.error || ('Unable to open file (HTTP ' + res.status + ').'));
+      return;
+    }
+
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const lowerName = filename.toLowerCase();
+    const isOfficeDoc = lowerName.endsWith('.doc') || lowerName.endsWith('.docx');
+
+    if(download || isOfficeDoc){
+      if(win){ try { win.close(); } catch(_){} }
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      return;
+    }
+
+    if(win){
+      win.location.replace(blobUrl);
+      try { win.opener = null; } catch(_){}
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      return;
+    }
+
+    const isImg = (blob.type && blob.type.startsWith('image/')) || /\.(png|jpe?g|webp|gif)$/i.test(lowerName);
+    const previewHtml = isImg
+      ? `<div style="text-align:center;"><img src="${blobUrl}" alt="${esc(filename)}" style="max-width:100%;max-height:70vh;border-radius:8px;"/></div>`
+      : `<iframe src="${blobUrl}" style="width:100%;height:70vh;border:1px solid var(--glass-border);border-radius:8px;background:#fff;" title="${esc(filename)}"></iframe>`;
+    if(typeof openHrmsModal === 'function'){
+      openHrmsModal(`Preview — ${esc(filename)}`, `
+        ${previewHtml}
+        <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;">
+          <a href="${blobUrl}" download="${esc(filename)}" class="btn btn-primary btn-sm">⬇ Download</a>
+        </div>
+      `);
+    } else {
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+  } catch(err){
+    if(win){ try { win.close(); } catch(_){} }
+    alert('Failed to load file: ' + (err && err.message ? err.message : 'Network error'));
+  }
+}
+window.openProtectedFile = openProtectedFile;
+
+document.addEventListener('click', (e) => {
+  const trigger = e.target.closest('[data-protected-file]');
+  if(!trigger) return;
+  e.preventDefault();
+  openProtectedFile(trigger.dataset.protectedFile, {
+    download: trigger.dataset.protectedDownload === '1',
+    filename: trigger.dataset.protectedFilename || ''
+  });
+});
+
 async function api(path,opts={}){
-  const res=await fetch('/api'+path,{...opts,headers:{...(opts.headers||{}),Authorization:'Bearer '+gToken}});
+  let res=await fetch('/api'+path,{...opts,headers:{...(opts.headers||{}),Authorization:'Bearer '+gToken}});
+  if(res.status === 401 && gToken){
+    const fresher = _fresherTokenForCurrentUser();
+    if(fresher){
+      gToken = fresher;
+      res=await fetch('/api'+path,{...opts,headers:{...(opts.headers||{}),Authorization:'Bearer '+gToken}});
+    }
+  }
   let d;
   try { d = await res.json(); } catch(e) { d = {}; }
   if(!res.ok){
@@ -1452,9 +1622,9 @@ async function loadApplications(){
     badge.textContent=(a.status||'new');
     tr.cells[2].appendChild(badge);
     if(a.resumeFile){
-      const filePath='/api/admin/files/'+encodeURIComponent(a.resumeFile)+'?token='+encodeURIComponent(gToken);
-      const viewLink=document.createElement('a'); viewLink.href=filePath; viewLink.textContent='View'; viewLink.target='_blank'; viewLink.rel='noopener'; viewLink.style.cssText='color:var(--orange);font-size:.8rem;margin-inline-end:10px;';
-      const downloadLink=document.createElement('a'); downloadLink.href=filePath+'&download=1'; downloadLink.textContent='Download'; downloadLink.style.cssText='color:var(--orange);font-size:.8rem;';
+      const filePath='/api/admin/files/'+encodeURIComponent(a.resumeFile);
+      const viewLink=document.createElement('a'); viewLink.href='#'; viewLink.dataset.protectedFile=filePath; viewLink.dataset.protectedFilename=a.resumeFile; viewLink.textContent='View'; viewLink.style.cssText='color:var(--orange);font-size:.8rem;margin-inline-end:10px;';
+      const downloadLink=document.createElement('a'); downloadLink.href='#'; downloadLink.dataset.protectedFile=filePath; downloadLink.dataset.protectedDownload='1'; downloadLink.dataset.protectedFilename=a.resumeFile; downloadLink.textContent='Download'; downloadLink.style.cssText='color:var(--orange);font-size:.8rem;';
       tr.cells[3].append(viewLink,downloadLink);
     } else {tr.cells[3].textContent='—';}
     const notesArea=document.createElement('textarea'); notesArea.className='notes-area';
@@ -1541,9 +1711,9 @@ async function loadTalent(){
     notesArea.addEventListener('change',()=>saveTalentNotes(t.id,notesArea.value));
     tr.cells[6].appendChild(notesArea);
     if(t.resumeFile){
-      const filePath='/api/admin/files/'+encodeURIComponent(t.resumeFile)+'?token='+encodeURIComponent(gToken);
-      const viewLink=document.createElement('a'); viewLink.href=filePath; viewLink.textContent='View'; viewLink.target='_blank'; viewLink.rel='noopener'; viewLink.className='small-btn';
-      const downloadLink=document.createElement('a'); downloadLink.href=filePath+'&download=1'; downloadLink.textContent='Download'; downloadLink.className='small-btn';
+      const filePath='/api/admin/files/'+encodeURIComponent(t.resumeFile);
+      const viewLink=document.createElement('a'); viewLink.href='#'; viewLink.dataset.protectedFile=filePath; viewLink.dataset.protectedFilename=t.resumeFile; viewLink.textContent='View'; viewLink.className='small-btn';
+      const downloadLink=document.createElement('a'); downloadLink.href='#'; downloadLink.dataset.protectedFile=filePath; downloadLink.dataset.protectedDownload='1'; downloadLink.dataset.protectedFilename=t.resumeFile; downloadLink.textContent='Download'; downloadLink.className='small-btn';
       const clearButton=document.createElement('button'); clearButton.type='button'; clearButton.textContent='Clear'; clearButton.className='small-btn danger'; clearButton.addEventListener('click',()=>clearTalentResume(t.id));
       tr.cells[7].append(viewLink,downloadLink,clearButton);
     } else { tr.cells[7].textContent='No resume'; }
@@ -3282,7 +3452,7 @@ async function loadRecruitment(){
       if(!apps.length){ tbody.innerHTML = '<tr><td colspan="5">No candidates found.</td></tr>'; }
       apps.forEach(a=>{
         const tr = document.createElement('tr');
-        const resume = a.resumeFile ? `<a href="/api/admin/files/${encodeURIComponent(a.resumeFile)}?token=${encodeURIComponent(gToken)}" target="_blank" style="color:var(--orange);">View Resume</a>` : '—';
+        const resume = a.resumeFile ? `<a href="#" data-protected-file="/api/admin/files/${encodeURIComponent(a.resumeFile)}" data-protected-filename="${esc(a.resumeFile)}" style="color:var(--orange);">View Resume</a>` : '—';
         let actions = ``;
         if(a.status !== 'hired'){
           actions = `<button class="btn btn-primary btn-sm" onclick="openConvertToEmployeeModal(${JSON.stringify(a).replace(/"/g,'&quot;')})">Convert to Employee &rarr;</button>`;
@@ -3466,7 +3636,7 @@ async function loadDocuments(){
         if(st === 'rejected') badge = '<span class="badge badge-rejected">✗ Rejected</span>';
 
         const fileLink = d.fileUrl ?
-          `<a href="${esc(d.fileUrl)}${d.fileUrl.includes('?')?'&':'?'}token=${encodeURIComponent(gToken)}" target="_blank" rel="noopener" style="color:var(--orange);font-weight:600;display:inline-flex;align-items:center;gap:4px;">👁️ View File</a>` :
+          `<a href="#" data-protected-file="${esc(d.fileUrl)}" data-protected-filename="${esc(d.fileName||d.title||'document')}" style="color:var(--orange);font-weight:600;display:inline-flex;align-items:center;gap:4px;">👁️ View File</a>` :
           '—';
 
         let reviewerDetails = '—';
@@ -3692,14 +3862,14 @@ async function loadMyDocuments(){
         } else if(item.status === 'pending'){
           buttonArea = `
             <div style="margin-top:12px;display:flex;gap:8px;">
-              <a href="${esc(item.document.fileUrl)}${item.document.fileUrl.includes('?')?'&':'?'}token=${encodeURIComponent(gToken)}" target="_blank" rel="noopener" class="btn btn-sm btn-outline" style="flex:1;text-align:center;">👁️ View File</a>
+              <a href="#" data-protected-file="${esc(item.document.fileUrl)}" data-protected-filename="${esc(item.document.fileName||item.type||'document')}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;">👁️ View File</a>
               <button class="btn btn-sm btn-outline" onclick="openDocUploadModal('${esc(item.type)}', ${item.document.id})" title="Update or replace file">🔄 Replace</button>
             </div>
           `;
         } else if(item.status === 'approved'){
           buttonArea = `
             <div style="margin-top:12px;display:flex;gap:8px;align-items:center;">
-              <a href="${esc(item.document.fileUrl)}${item.document.fileUrl.includes('?')?'&':'?'}token=${encodeURIComponent(gToken)}" target="_blank" rel="noopener" class="btn btn-sm btn-outline" style="flex:1;text-align:center;color:#38d273;border-color:rgba(56,210,115,0.4);">✓ View Verified File</a>
+              <a href="#" data-protected-file="${esc(item.document.fileUrl)}" data-protected-filename="${esc(item.document.fileName||item.type||'document')}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;color:#38d273;border-color:rgba(56,210,115,0.4);">✓ View Verified File</a>
             </div>
           `;
         }
@@ -3735,7 +3905,7 @@ async function loadMyDocuments(){
         if(st === 'rejected') badge = '<span class="badge badge-rejected">✗ Rejected</span>';
 
         const fileLink = d.fileUrl ?
-          `<a href="${esc(d.fileUrl)}${d.fileUrl.includes('?')?'&':'?'}token=${encodeURIComponent(gToken)}" target="_blank" rel="noopener" style="color:var(--orange);font-weight:600;">👁️ View</a>` :
+          `<a href="#" data-protected-file="${esc(d.fileUrl)}" data-protected-filename="${esc(d.fileName||d.title||'document')}" style="color:var(--orange);font-weight:600;">👁️ View</a>` :
           '—';
 
         let notes = '—';
@@ -3931,13 +4101,24 @@ function openDocUploadModal(prefillType='', docId=null, previousReason='', isCor
     btn.disabled = true;
     btn.textContent = 'Uploading file…';
     try{
-      const res = await fetch('/api/documents/upload', {
+      let res = await fetch('/api/documents/upload', {
         method: 'POST',
         headers: {
           'Authorization': 'Bearer ' + gToken
         },
         body: formData
       });
+      if(res.status === 401 && gToken){
+        const fresher = _fresherTokenForCurrentUser();
+        if(fresher){
+          gToken = fresher;
+          res = await fetch('/api/documents/upload', {
+            method: 'POST',
+            headers: { 'Authorization': 'Bearer ' + gToken },
+            body: formData
+          });
+        }
+      }
       const data = await res.json();
       if(!res.ok){
         throw new Error(data.error || 'Failed to upload document');
