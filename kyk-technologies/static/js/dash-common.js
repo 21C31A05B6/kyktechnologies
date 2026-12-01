@@ -4612,13 +4612,26 @@ async function submitSelfReview(e, id){
    PRESENCE HEARTBEAT CLIENT
    – Sends /api/presence/heartbeat every 30 s when page is visible
    – Sends offline event on hide/unload via sendBeacon
+   – Excludes general 'user' and 'viewer' roles from presence tracking
    ═══════════════════════════════════════════════════════════════ */
 (function initPresenceHeartbeat(){
   let _hbInterval = null;
   let _presenceEnabled = false;
+  const _EXCLUDED_PRESENCE_ROLES = new Set(['user', 'viewer']);
+
+  function _isPresenceTracked(){
+    if(!gToken) return false;
+    const pg = currentPage();
+    if(pg === 'viewer-dashboard.html' || pg === 'user-dashboard.html' || pg === 'login.html') return false;
+    const p = getLocalTokenPayload(gToken);
+    if(p && p.userId && !p.adminId) return false;
+    const role = ((gAdmin && gAdmin.role) || (p && p.role) || '').toLowerCase();
+    if(_EXCLUDED_PRESENCE_ROLES.has(role)) return false;
+    return true;
+  }
 
   function _sendBeacon(event){
-    if(!gToken) return;
+    if(!_isPresenceTracked()) return;
     const url = '/api/presence/event';
     const payload = JSON.stringify({ event, token: gToken });
     try{
@@ -4629,7 +4642,7 @@ async function submitSelfReview(e, id){
   }
 
   async function _heartbeat(){
-    if(!gToken || document.hidden) return;
+    if(!_isPresenceTracked() || document.hidden) return;
     try{
       await fetch('/api/presence/heartbeat', {
         method:'POST',
@@ -4640,6 +4653,7 @@ async function submitSelfReview(e, id){
   }
 
   function _startHeartbeat(){
+    if(!_isPresenceTracked()){ _stopHeartbeat(); return; }
     if(_presenceEnabled) return;
     _presenceEnabled = true;
     _heartbeat();
@@ -4653,6 +4667,7 @@ async function submitSelfReview(e, id){
 
   // Visibility change → go offline when hidden / screen turns off, online when visible
   document.addEventListener('visibilitychange', ()=>{
+    if(!_isPresenceTracked()){ _stopHeartbeat(); return; }
     if(document.hidden){
       _sendBeacon('screen_off');
       _stopHeartbeat();
@@ -4665,14 +4680,18 @@ async function submitSelfReview(e, id){
   window.addEventListener('beforeunload', ()=>{ _sendBeacon('offline'); });
   window.addEventListener('pagehide',     ()=>{ _sendBeacon('offline'); });
 
-  // Immediate start if token is present
-  if(gToken) _startHeartbeat();
+  // Immediate start if token is present for a tracked role
+  if(_isPresenceTracked()) _startHeartbeat();
 
   // Start when user is known
   document.addEventListener('DOMContentLoaded', ()=>{
-    if(gToken) _startHeartbeat();
+    if(_isPresenceTracked()) _startHeartbeat();
     const wait = setInterval(()=>{
-      if(gToken){ clearInterval(wait); _startHeartbeat(); }
+      if(gToken){
+        clearInterval(wait);
+        if(_isPresenceTracked()) _startHeartbeat();
+        else _stopHeartbeat();
+      }
     }, 1000);
   });
   // Also hook into showDashboard finishing
@@ -4680,7 +4699,11 @@ async function submitSelfReview(e, id){
   if(typeof _origShowDash === 'function'){
     window.showDashboard = function(d){
       _origShowDash(d);
-      if(gToken && !_presenceEnabled) _startHeartbeat();
+      if(!_isPresenceTracked()){
+        _stopHeartbeat();
+      } else if(!_presenceEnabled){
+        _startHeartbeat();
+      }
     };
   }
 })();

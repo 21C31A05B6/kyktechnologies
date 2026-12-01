@@ -251,5 +251,59 @@ def test_07_client_and_viewer_hrms_access_denied(client):
         assert "/hrms-portal.html" not in html
         assert "HRMS Portal" not in html
 
+
+def test_08_live_presence_excludes_users_and_viewers(client):
+    """Verify Live Presence excludes general users and viewers while tracking all other roles."""
+    admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
+    emp_token, _ = login(client, "employee@kyktechnologies.com", "Emp@12345")
+    viewer_token, _ = login(client, "viewer@kyktechnologies.com", "Viewer@12345")
+    client_token, _ = login(client, "client@kyktechnologies.com", "Client@12345")
+
+    # Create and log in a general user via /api/auth/signup + /api/auth/user-login
+    user_email = "presence.excluded.user@kyktechnologies.com"
+    client.post("/api/auth/signup", json={
+        "name": "General Portal User",
+        "email": user_email,
+        "password": "User@12345",
+    })
+    u_login = client.post("/api/auth/user-login", json={
+        "email": user_email,
+        "password": "User@12345",
+    })
+    assert u_login.status_code == 200
+    user_token = u_login.get_json()["token"]
+
+    # Heartbeats for viewer and user must succeed without tracking them
+    hb_viewer = client.post("/api/presence/heartbeat", headers={"Authorization": f"Bearer {viewer_token}"})
+    assert hb_viewer.status_code == 200
+    assert hb_viewer.get_json().get("tracked") is False
+
+    hb_user = client.post("/api/presence/heartbeat", headers={"Authorization": f"Bearer {user_token}"})
+    assert hb_user.status_code == 200
+    assert hb_user.get_json().get("tracked") is False
+
+    # Heartbeats for employee and client must be tracked
+    hb_emp = client.post("/api/presence/heartbeat", headers={"Authorization": f"Bearer {emp_token}"})
+    assert hb_emp.status_code == 200
+    assert hb_emp.get_json().get("ok") is True
+    assert hb_emp.get_json().get("tracked") is not False
+
+    hb_client = client.post("/api/presence/heartbeat", headers={"Authorization": f"Bearer {client_token}"})
+    assert hb_client.status_code == 200
+    assert hb_client.get_json().get("tracked") is not False
+
+    pres_res = client.get("/api/admin/presence", headers={"Authorization": f"Bearer {admin_token}"})
+    assert pres_res.status_code == 200
+    users = pres_res.get_json().get("users", [])
+    emails = {u.get("email") for u in users}
+    roles = {u.get("role") for u in users}
+
+    assert user_email not in emails
+    assert "viewer@kyktechnologies.com" not in emails
+    assert "user" not in roles
+    assert "viewer" not in roles
+    assert "employee@kyktechnologies.com" in emails
+    assert "client@kyktechnologies.com" in emails
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])

@@ -1448,17 +1448,18 @@ def user_login():
     if hasattr(db, "record_login"):
         db.record_login(user["id"], role="user", ip=request.remote_addr or "")
     audit(user, "login")
-    try:
-        _update_presence_cache(
-            admin_id=user["id"],
-            name=user.get("name") or user.get("email", ""),
-            email=user.get("email", ""),
-            role=user.get("role", "user"),
-            department=user.get("department", ""),
-            event="online",
-        )
-    except Exception:
-        pass
+    if _is_presence_tracked_role(user.get("role", "user")):
+        try:
+            _update_presence_cache(
+                admin_id=user["id"],
+                name=user.get("name") or user.get("email", ""),
+                email=user.get("email", ""),
+                role=user.get("role", "user"),
+                department=user.get("department", ""),
+                event="online",
+            )
+        except Exception:
+            pass
     return jsonify({
         "token": token,
         "name": user.get("name", "User"),
@@ -1516,17 +1517,18 @@ def login():
         ua=request.headers.get("User-Agent", ""),
         exp=exp,
     )
-    try:
-        _update_presence_cache(
-            admin_id=admin["id"],
-            name=admin.get("name") or admin.get("email", ""),
-            email=admin.get("email", ""),
-            role=role,
-            department=admin.get("department", ""),
-            event="online",
-        )
-    except Exception:
-        pass
+    if _is_presence_tracked_role(role):
+        try:
+            _update_presence_cache(
+                admin_id=admin["id"],
+                name=admin.get("name") or admin.get("email", ""),
+                email=admin.get("email", ""),
+                role=role,
+                department=admin.get("department", ""),
+                event="online",
+            )
+        except Exception:
+            pass
     return jsonify({
         "token": token,
         "name":  admin.get("name", "Admin"),
@@ -1552,14 +1554,15 @@ def logout():
             name = (admin.get("name") if admin else payload.get("name")) or email or "User"
             role = (admin.get("role") if admin else payload.get("role")) or "super_admin"
             dept = (admin.get("department") if admin else "") or ""
-            _update_presence_cache(
-                admin_id=uid,
-                name=name,
-                email=email,
-                role=role,
-                department=dept,
-                event="offline",
-            )
+            if _is_presence_tracked_role(role):
+                _update_presence_cache(
+                    admin_id=uid,
+                    name=name,
+                    email=email,
+                    role=role,
+                    department=dept,
+                    event="offline",
+                )
         except Exception:
             pass
     return jsonify({"message": "Logged out."})
@@ -1582,14 +1585,15 @@ def user_logout():
             name = (user.get("name") if user else payload.get("name")) or email or "User"
             role = (user.get("role") if user else payload.get("role")) or "user"
             dept = (user.get("department") if user else "") or ""
-            _update_presence_cache(
-                admin_id=uid,
-                name=name,
-                email=email,
-                role=role,
-                department=dept,
-                event="offline",
-            )
+            if _is_presence_tracked_role(role):
+                _update_presence_cache(
+                    admin_id=uid,
+                    name=name,
+                    email=email,
+                    role=role,
+                    department=dept,
+                    event="offline",
+                )
         except Exception:
             pass
     return jsonify({"message": "Logged out."})
@@ -3348,9 +3352,16 @@ def not_found(_e):
 # ═══════════════════════════════════════════════════════════════════
 # LIVE PRESENCE TRACKING
 # Roles allowed to VIEW the panel: super_admin, admin, hr_manager
-# Every authenticated user can POST heartbeats (to record their own status)
+# Every authenticated role EXCEPT general users and viewers is tracked
 # ═══════════════════════════════════════════════════════════════════
 PRESENCE_VIEW_ROLES = {"super_admin", "admin", "hr_manager", "hr"}
+PRESENCE_EXCLUDED_ROLES = {"user", "viewer"}
+
+
+def _is_presence_tracked_role(role: str) -> bool:
+    norm = (role or "").strip().lower()
+    return bool(norm) and norm not in PRESENCE_EXCLUDED_ROLES
+
 
 # In-memory presence cache: {admin_id / email: {status, lastSeen, lastOnline, lastOffline, name, email, role, department}}
 _presence_cache: dict = {}
@@ -3371,6 +3382,8 @@ def _today_ist() -> str:
 
 def _update_presence_cache(admin_id, name: str, email: str, role: str, department: str, event: str):
     """Update in-memory presence cache and persist a log entry."""
+    if not _is_presence_tracked_role(role):
+        return
     from datetime import datetime
     now_iso = _now_ist_iso()
     today   = _today_ist()
@@ -3453,30 +3466,38 @@ def _get_today_active_seconds(admin_id, email: str = "", is_currently_online: bo
 
 @app.post("/api/presence/heartbeat")
 def presence_heartbeat():
-    """Called every 30 s by any logged-in user to stay 'online'."""
+    """Called every 30 s by logged-in staff/admin accounts (excluding user/viewer) to stay 'online'."""
     user = current_admin()
     if not user:
         header = request.headers.get("Authorization", "")
         token = header[7:] if header.startswith("Bearer ") else request.args.get("token", "")
         payload = read_token(token)
         if payload:
-            uid = payload.get("adminId") or payload.get("userId") or payload.get("id") or 1
-            user = {
-                "id": uid,
-                "name": payload.get("name") or "User",
-                "email": payload.get("email") or "",
-                "role": payload.get("role") or ("super_admin" if payload.get("adminId") else "employee"),
-                "department": payload.get("department") or ""
-            }
+            uid = payload.get("adminId") or payload.get("userId") or payload.get("id")
+            if uid:
+                user = db.find("admins", uid) or db.find("users", uid)
+            if not user:
+                default_role = "user" if payload.get("userId") and not payload.get("adminId") else "viewer"
+                user = {
+                    "id": uid or 1,
+                    "name": payload.get("name") or "User",
+                    "email": payload.get("email") or "",
+                    "role": payload.get("role") or default_role,
+                    "department": payload.get("department") or ""
+                }
     if not user:
         return error("Unauthorized", 401)
+
+    role = user.get("role") or ("user" if user.get("userId") and not user.get("adminId") else "viewer")
+    if not _is_presence_tracked_role(role):
+        return jsonify({"ok": True, "tracked": False})
 
     uid = user.get("id") or user.get("userId") or user.get("adminId")
     _update_presence_cache(
         admin_id=uid,
         name=user.get("name") or user.get("email", ""),
         email=user.get("email", ""),
-        role=user.get("role", "employee"),
+        role=role,
         department=user.get("department", ""),
         event="online",
     )
@@ -3513,13 +3534,18 @@ def presence_event():
         user = next((p for p in all_people if (p.get("email") or "").lower() == email), None)
 
     if not user:
+        default_role = "user" if payload.get("userId") and not payload.get("adminId") else "viewer"
         user = {
             "id": uid or 1,
             "name": payload.get("name") or email or "User",
             "email": email,
-            "role": payload.get("role") or "employee",
+            "role": payload.get("role") or default_role,
             "department": payload.get("department") or ""
         }
+
+    role = user.get("role") or ("user" if payload.get("userId") and not payload.get("adminId") else "viewer")
+    if not _is_presence_tracked_role(role):
+        return jsonify({"ok": True, "tracked": False})
 
     event = body.get("event", "offline")
     if event not in ("online", "offline", "screen_off"):
@@ -3529,7 +3555,7 @@ def presence_event():
         admin_id=user.get("id") or uid,
         name=user.get("name") or email,
         email=user.get("email") or email,
-        role=user.get("role", "employee"),
+        role=role,
         department=user.get("department", ""),
         event=event,
     )
@@ -3560,7 +3586,6 @@ def admin_presence():
             pass
 
     admins = db.read("admins") or []
-    users = db.read("users") or []
     employees = db.read("employees") or []
     all_logs = db.read("presence_logs") or []
 
@@ -3598,7 +3623,7 @@ def admin_presence():
     seen = set()
     result = []
 
-    for p in admins + users:
+    for p in admins:
         pid = p.get("id")
         email = (p.get("email") or "").lower().strip()
         key = email or str(pid)
@@ -3607,6 +3632,10 @@ def admin_presence():
         seen.add(key)
 
         emp = emp_by_email.get(email) or emp_by_uid.get(str(pid))
+        raw_role = (p.get("role") or ("employee" if emp else "viewer")).strip().lower()
+        if not _is_presence_tracked_role(raw_role):
+            continue
+
         name = p.get("name") or (emp.get("name") if emp else None) or email or "User"
         role = p.get("role") or (emp.get("designation") if emp else None) or "employee"
         dept = p.get("department") or (emp.get("department") if emp else None) or ""
@@ -3684,13 +3713,20 @@ def admin_presence_log(user_id):
     target_email = ""
     target_ids = {str(user_id)}
     try:
-        user_record = db.find("admins", user_id) or db.find("users", user_id) or db.find("employees", user_id)
+        user_record = db.find("admins", user_id) or db.find("employees", user_id)
         if not user_record:
-            for rec in (db.read("admins") or []) + (db.read("users") or []) + (db.read("employees") or []):
+            for rec in (db.read("admins") or []) + (db.read("employees") or []):
                 if str(rec.get("id")) == str(user_id) or str(rec.get("userId")) == str(user_id):
                     user_record = rec
                     break
+        if not user_record:
+            portal_user = db.find("users", user_id)
+            if portal_user and not _is_presence_tracked_role(portal_user.get("role", "user")):
+                return jsonify({"logs": [], "totalActiveSeconds": 0, "date": date})
         if user_record:
+            rec_role = (user_record.get("role") or "").strip().lower()
+            if rec_role and not _is_presence_tracked_role(rec_role):
+                return jsonify({"logs": [], "totalActiveSeconds": 0, "date": date})
             target_email = (user_record.get("email") or "").strip().lower()
             if user_record.get("id"):
                 target_ids.add(str(user_record.get("id")))
