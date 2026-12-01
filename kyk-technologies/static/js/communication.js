@@ -323,6 +323,14 @@
       return;
     }
 
+    if (socket) {
+      try {
+        socket.removeAllListeners();
+        socket.disconnect();
+      } catch (_) {}
+      socket = null;
+    }
+
     socket = io({
       auth: { token: gToken },
       query: { token: gToken },
@@ -330,8 +338,7 @@
       reconnectionAttempts: 20,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
-      transports: ['polling'],
-      upgrade: false
+      transports: ['websocket', 'polling']
     });
 
     let reconnectTimer = null;
