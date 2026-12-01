@@ -3356,6 +3356,7 @@ def not_found(_e):
 # ═══════════════════════════════════════════════════════════════════
 PRESENCE_VIEW_ROLES = {"super_admin", "admin", "hr_manager", "hr"}
 PRESENCE_EXCLUDED_ROLES = {"user", "viewer"}
+PRESENCE_STALE_SECONDS = 120  # Allows ~60s Chrome background-tab throttling without false offline
 
 
 def _is_presence_tracked_role(role: str) -> bool:
@@ -3380,42 +3381,201 @@ def _today_ist() -> str:
     return datetime.now(IST).date().isoformat()
 
 
-def _update_presence_cache(admin_id, name: str, email: str, role: str, department: str, event: str):
-    """Update in-memory presence cache and persist a log entry."""
+def _parse_ist_dt(ts_str: str):
+    from datetime import datetime
+    if not ts_str:
+        return None
+    dt = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=IST)
+    return dt.astimezone(IST)
+
+
+def _update_presence_cache(admin_id, name: str, email: str, role: str, department: str, event: str, event_ts: str = None):
+    """Update in-memory presence cache and persist session-transition log entries.
+
+    Consecutive 'online' heartbeats update lastSeen while preserving lastOnline
+    so active session duration accumulates continuously across tab switches.
+    """
     if not _is_presence_tracked_role(role):
         return
-    from datetime import datetime
-    now_iso = _now_ist_iso()
-    today   = _today_ist()
+    from datetime import datetime, timedelta
+    now_dt = datetime.now(IST)
+    now_iso = now_dt.isoformat()
+    today = now_dt.date().isoformat()
     email_key = (email or "").lower().strip()
 
-    with _presence_lock:
-        prev = _presence_cache.get(admin_id) or (_presence_cache.get(email_key) if email_key else {}) or {}
-        # Calculate session duration if going offline
-        session_secs = None
-        if event in ("offline", "screen_off") and prev.get("status") == "online" and prev.get("lastOnline"):
-            try:
-                t_on  = datetime.fromisoformat(prev["lastOnline"])
-                t_off = datetime.fromisoformat(now_iso)
-                session_secs = max(0, int((t_off - t_on).total_seconds()))
-            except Exception:
-                pass
+    target_dt = now_dt
+    if event_ts:
+        try:
+            parsed = _parse_ist_dt(event_ts)
+            if parsed and parsed <= now_dt:
+                target_dt = parsed
+        except Exception:
+            target_dt = now_dt
 
-        new_status = "online" if event == "online" else "offline"
-        entry = {
-            "status":      new_status,
-            "lastSeen":    now_iso,
-            "name":        name,
-            "email":       email,
-            "role":        role,
-            "department":  department or "",
-        }
+    has_prev = False
+    with _presence_lock:
+        has_prev = bool(
+            (admin_id and _presence_cache.get(admin_id))
+            or (admin_id and _presence_cache.get(str(admin_id)))
+            or (email_key and _presence_cache.get(email_key))
+        )
+
+    recovered_prev = None
+    if not has_prev:
+        try:
+            all_logs = db.read("presence_logs") or []
+            user_logs = [
+                r for r in all_logs
+                if (admin_id and str(r.get("adminId") or "") == str(admin_id))
+                or (email_key and (r.get("adminEmail") or "").strip().lower() == email_key)
+            ]
+            if user_logs:
+                user_logs.sort(key=lambda r: r.get("timestamp") or "")
+                last_log = user_logs[-1]
+                if last_log.get("event") == "online" and last_log.get("timestamp"):
+                    recovered_prev = {
+                        "status": "online",
+                        "lastOnline": last_log["timestamp"],
+                        "lastSeen": last_log["timestamp"],
+                        "lastOffline": None,
+                        "name": name,
+                        "email": email,
+                        "role": role,
+                        "department": department or "",
+                    }
+        except Exception:
+            recovered_prev = None
+
+    logs_to_insert = []
+
+    with _presence_lock:
+        prev = (
+            (_presence_cache.get(admin_id) if admin_id else None)
+            or (_presence_cache.get(str(admin_id)) if admin_id else None)
+            or (_presence_cache.get(email_key) if email_key else None)
+            or recovered_prev
+            or {}
+        )
+
         if event == "online":
-            entry["lastOnline"] = now_iso
-            entry["lastOffline"] = prev.get("lastOffline")
+            prev_online_dt = None
+            if prev.get("status") == "online" and prev.get("lastOnline"):
+                try:
+                    prev_online_dt = _parse_ist_dt(prev["lastOnline"])
+                except Exception:
+                    prev_online_dt = None
+
+            if prev_online_dt and prev_online_dt.date() == now_dt.date():
+                # Ongoing same-day online session: keep session start (lastOnline), refresh lastSeen
+                entry = {
+                    "adminId": admin_id,
+                    "status": "online",
+                    "lastSeen": now_iso,
+                    "lastOnline": prev["lastOnline"],
+                    "lastOffline": prev.get("lastOffline"),
+                    "name": name,
+                    "email": email,
+                    "role": role,
+                    "department": department or "",
+                }
+                if admin_id:
+                    _presence_cache[admin_id] = entry
+                    _presence_cache[str(admin_id)] = entry
+                if email_key:
+                    _presence_cache[email_key] = entry
+                return
+
+            if prev_online_dt and prev_online_dt.date() < now_dt.date():
+                # Midnight rollover: close yesterday's segment up to 23:59:59, start today cleanly
+                prev_end = prev_online_dt.replace(hour=23, minute=59, second=59, microsecond=0)
+                prev_secs = max(0, int((prev_end - prev_online_dt).total_seconds()))
+                logs_to_insert.append({
+                    "adminId": admin_id,
+                    "adminName": name,
+                    "adminEmail": email,
+                    "adminRole": role,
+                    "event": "offline",
+                    "timestamp": prev_end.isoformat(),
+                    "date": prev_online_dt.date().isoformat(),
+                    "sessionDurationSeconds": prev_secs,
+                })
+                prev_seen_dt = _parse_ist_dt(prev.get("lastSeen") or prev["lastOnline"])
+                if prev_seen_dt and (now_dt - prev_seen_dt).total_seconds() <= PRESENCE_STALE_SECONDS:
+                    today_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+                    start_iso = today_start.isoformat()
+                else:
+                    start_iso = now_iso
+            else:
+                start_iso = now_iso
+
+            entry = {
+                "adminId": admin_id,
+                "status": "online",
+                "lastSeen": now_iso,
+                "lastOnline": start_iso,
+                "lastOffline": prev.get("lastOffline"),
+                "name": name,
+                "email": email,
+                "role": role,
+                "department": department or "",
+            }
+            logs_to_insert.append({
+                "adminId": admin_id,
+                "adminName": name,
+                "adminEmail": email,
+                "adminRole": role,
+                "event": "online",
+                "timestamp": start_iso,
+                "date": today,
+                "sessionDurationSeconds": None,
+            })
         else:
-            entry["lastOffline"] = now_iso
-            entry["lastOnline"] = prev.get("lastOnline")
+            # offline / screen_off
+            if prev.get("status") != "online" or not prev.get("lastOnline"):
+                return
+            t_on = _parse_ist_dt(prev["lastOnline"])
+            t_off = target_dt if (t_on and target_dt >= t_on) else (t_on or now_dt)
+            if t_on and t_on.date() < t_off.date():
+                prev_end = t_on.replace(hour=23, minute=59, second=59, microsecond=0)
+                logs_to_insert.append({
+                    "adminId": admin_id,
+                    "adminName": name,
+                    "adminEmail": email,
+                    "adminRole": role,
+                    "event": event,
+                    "timestamp": prev_end.isoformat(),
+                    "date": t_on.date().isoformat(),
+                    "sessionDurationSeconds": max(0, int((prev_end - t_on).total_seconds())),
+                })
+                day_start = t_off.replace(hour=0, minute=0, second=0, microsecond=0)
+                session_secs = max(0, int((t_off - day_start).total_seconds()))
+            else:
+                session_secs = max(0, int((t_off - t_on).total_seconds())) if t_on else 0
+
+            off_iso = t_off.isoformat()
+            entry = {
+                "adminId": admin_id,
+                "status": "offline",
+                "lastSeen": off_iso,
+                "lastOnline": prev.get("lastOnline"),
+                "lastOffline": off_iso,
+                "name": name,
+                "email": email,
+                "role": role,
+                "department": department or "",
+            }
+            logs_to_insert.append({
+                "adminId": admin_id,
+                "adminName": name,
+                "adminEmail": email,
+                "adminRole": role,
+                "event": event,
+                "timestamp": off_iso,
+                "date": t_off.date().isoformat(),
+                "sessionDurationSeconds": session_secs,
+            })
 
         if admin_id:
             _presence_cache[admin_id] = entry
@@ -3423,21 +3583,46 @@ def _update_presence_cache(admin_id, name: str, email: str, role: str, departmen
         if email_key:
             _presence_cache[email_key] = entry
 
-    # Persist log entry
-    log = {
-        "adminId":               admin_id,
-        "adminName":             name,
-        "adminEmail":            email,
-        "adminRole":             role,
-        "event":                 event,
-        "timestamp":             now_iso,
-        "date":                  today,
-        "sessionDurationSeconds": session_secs,
-    }
-    try:
-        db.insert("presence_logs", log)
-    except Exception:
-        pass
+    for log in logs_to_insert:
+        try:
+            db.insert("presence_logs", log)
+        except Exception:
+            pass
+
+
+def _close_stale_presence_sessions(now_dt=None):
+    """Mark online sessions whose heartbeat stopped (> PRESENCE_STALE_SECONDS) as screen_off at lastSeen."""
+    from datetime import datetime
+    if now_dt is None:
+        now_dt = datetime.now(IST)
+    stale_targets = []
+    seen_ids = set()
+    with _presence_lock:
+        for entry in list(_presence_cache.values()):
+            if not isinstance(entry, dict) or entry.get("status") != "online":
+                continue
+            ident = (entry.get("adminId"), (entry.get("email") or "").lower().strip())
+            if ident in seen_ids:
+                continue
+            seen_ids.add(ident)
+            last_seen_str = entry.get("lastSeen") or entry.get("lastOnline")
+            seen_dt = _parse_ist_dt(last_seen_str)
+            if seen_dt and (now_dt - seen_dt).total_seconds() > PRESENCE_STALE_SECONDS:
+                stale_targets.append((dict(entry), last_seen_str))
+
+    for entry, last_seen_str in stale_targets:
+        try:
+            _update_presence_cache(
+                admin_id=entry.get("adminId"),
+                name=entry.get("name") or entry.get("email") or "",
+                email=entry.get("email") or "",
+                role=entry.get("role") or "",
+                department=entry.get("department") or "",
+                event="screen_off",
+                event_ts=last_seen_str,
+            )
+        except Exception:
+            pass
 
 
 def _get_today_active_seconds(admin_id, email: str = "", is_currently_online: bool = False, last_online: str = None) -> int:
@@ -3558,6 +3743,7 @@ def presence_event():
         role=role,
         department=user.get("department", ""),
         event=event,
+        event_ts=body.get("eventAt"),
     )
     return jsonify({"ok": True})
 
@@ -3584,6 +3770,8 @@ def admin_presence():
             )
         except Exception:
             pass
+
+    _close_stale_presence_sessions(now_dt)
 
     admins = db.read("admins") or []
     employees = db.read("employees") or []
@@ -3651,34 +3839,38 @@ def admin_presence():
         last_offline = entry.get("lastOffline") or (fallback_log.get("timestamp") if fallback_log and fallback_log.get("event") in ("offline", "screen_off") else None)
 
         is_online = entry.get("status") == "online"
-        # If cache had no active entry, but fallback log has an online event within 75s, mark online
+        # If cache had no active entry, but fallback log has an online event within PRESENCE_STALE_SECONDS, mark online
         if not is_online and fallback_log and fallback_log.get("event") == "online" and last_seen:
             try:
-                dt_seen = datetime.fromisoformat(last_seen)
-                if (now_dt - dt_seen).total_seconds() <= 75:
+                dt_seen = _parse_ist_dt(last_seen)
+                if dt_seen and (now_dt - dt_seen).total_seconds() <= PRESENCE_STALE_SECONDS:
                     is_online = True
             except Exception:
                 pass
 
-        # If cache said online, but last heartbeat was > 75s ago, mark offline
+        # If cache said online, but last heartbeat was > PRESENCE_STALE_SECONDS ago, mark offline
         if is_online and last_seen:
             try:
-                dt_seen = datetime.fromisoformat(last_seen)
-                if (now_dt - dt_seen).total_seconds() > 75:
+                dt_seen = _parse_ist_dt(last_seen)
+                if dt_seen and (now_dt - dt_seen).total_seconds() > PRESENCE_STALE_SECONDS:
                     is_online = False
             except Exception:
                 pass
 
         status_str = "online" if is_online else "offline"
 
-        # Calculate today active seconds from logs + live session
+        # Calculate today active seconds from closed sessions + ongoing live session
         today_logs = logs_by_id_today.get(str(pid)) or (logs_by_email_today.get(email) if email else None) or []
         today_active = sum(r.get("sessionDurationSeconds") or 0 for r in today_logs if (r or {}).get("event") in ("offline", "screen_off"))
         if is_online and last_online:
             try:
-                t_on = datetime.fromisoformat(last_online)
-                live_sec = max(0, int((now_dt - t_on).total_seconds()))
-                today_active += live_sec
+                t_on = _parse_ist_dt(last_online)
+                if t_on:
+                    day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+                    if t_on < day_start:
+                        t_on = day_start
+                    live_sec = max(0, int((now_dt - t_on).total_seconds()))
+                    today_active += live_sec
             except Exception:
                 pass
 
@@ -3708,6 +3900,7 @@ def admin_presence_log(user_id):
     from datetime import datetime
     now_dt = datetime.now(IST)
     date = request.args.get("date", _today_ist())
+    _close_stale_presence_sessions(now_dt)
 
     # Find the target user's records to get all possible IDs and emails
     target_email = ""
@@ -3758,15 +3951,35 @@ def admin_presence_log(user_id):
         if r.get("event") in ("offline", "screen_off")
     )
 
-    # If the user is currently online and latest event today is online, add the live active duration
-    if user_logs and user_logs[-1].get("event") == "online":
-        try:
-            t_on = datetime.fromisoformat(user_logs[-1]["timestamp"])
-            total_active += max(0, int((now_dt - t_on).total_seconds()))
-        except Exception:
-            pass
+    is_currently_online = False
+    if date == _today_ist() and user_logs and user_logs[-1].get("event") == "online":
+        with _presence_lock:
+            cache_entry = None
+            for tid in target_ids:
+                if tid in _presence_cache:
+                    cache_entry = _presence_cache[tid]
+                    break
+            if not cache_entry and target_email:
+                cache_entry = _presence_cache.get(target_email)
+        is_currently_online = bool(cache_entry and cache_entry.get("status") == "online")
+        if not cache_entry:
+            dt_last = _parse_ist_dt(user_logs[-1].get("timestamp"))
+            if dt_last and (now_dt - dt_last).total_seconds() <= PRESENCE_STALE_SECONDS:
+                is_currently_online = True
+        if is_currently_online:
+            try:
+                t_on = _parse_ist_dt(user_logs[-1]["timestamp"])
+                if t_on:
+                    total_active += max(0, int((now_dt - t_on).total_seconds()))
+            except Exception:
+                pass
 
-    return jsonify({"logs": user_logs, "totalActiveSeconds": total_active, "date": date})
+    return jsonify({
+        "logs": user_logs,
+        "totalActiveSeconds": total_active,
+        "isOnline": is_currently_online,
+        "date": date,
+    })
 
 
 def _start_attendance_auto_checkout_worker():

@@ -4610,13 +4610,17 @@ async function submitSelfReview(e, id){
 
 /* ═══════════════════════════════════════════════════════════════
    PRESENCE HEARTBEAT CLIENT
-   – Sends /api/presence/heartbeat every 30 s when page is visible
-   – Sends offline event on hide/unload via sendBeacon
+   – Sends /api/presence/heartbeat every 25 s (continues across tab switches!)
+   – Stops counting only on screen-off / system sleep or tab/browser close
    – Excludes general 'user' and 'viewer' roles from presence tracking
    ═══════════════════════════════════════════════════════════════ */
 (function initPresenceHeartbeat(){
   let _hbInterval = null;
+  let _aliveInterval = null;
   let _presenceEnabled = false;
+  let _lastAliveAt = Date.now();
+  let _lastBeatAt = 0;
+  const _SLEEP_GAP_MS = 110000; // > 60s Chrome background timer throttle -> real screen-off / sleep
   const _EXCLUDED_PRESENCE_ROLES = new Set(['user', 'viewer']);
 
   function _isPresenceTracked(){
@@ -4630,10 +4634,12 @@ async function submitSelfReview(e, id){
     return true;
   }
 
-  function _sendBeacon(event){
+  function _sendBeacon(event, eventAt){
     if(!_isPresenceTracked()) return;
     const url = '/api/presence/event';
-    const payload = JSON.stringify({ event, token: gToken });
+    const body = { event, token: gToken };
+    if(eventAt) body.eventAt = eventAt;
+    const payload = JSON.stringify(body);
     try{
       navigator.sendBeacon(url, new Blob([payload], { type:'application/json' }));
     }catch(_){
@@ -4641,8 +4647,23 @@ async function submitSelfReview(e, id){
     }
   }
 
+  async function _postEvent(event, eventAt){
+    if(!_isPresenceTracked()) return;
+    const body = { event, token: gToken };
+    if(eventAt) body.eventAt = eventAt;
+    try{
+      await fetch('/api/presence/event', {
+        method:'POST',
+        headers:{'Authorization':'Bearer '+gToken,'Content-Type':'application/json'},
+        body:JSON.stringify(body),
+        keepalive:true
+      });
+    }catch(_){}
+  }
+
   async function _heartbeat(){
-    if(!_isPresenceTracked() || document.hidden) return;
+    if(!_isPresenceTracked()) return;
+    _lastBeatAt = Date.now();
     try{
       await fetch('/api/presence/heartbeat', {
         method:'POST',
@@ -4652,33 +4673,66 @@ async function submitSelfReview(e, id){
     }catch(_){}
   }
 
+  async function _checkSleepAndResume(){
+    if(!_isPresenceTracked()) return;
+    const now = Date.now();
+    const gap = now - _lastAliveAt;
+    if(gap > _SLEEP_GAP_MS){
+      const sleepStartIso = new Date(_lastAliveAt).toISOString();
+      _lastAliveAt = now;
+      await _postEvent('screen_off', sleepStartIso);
+      await _heartbeat();
+      return;
+    }
+    _lastAliveAt = now;
+  }
+
   function _startHeartbeat(){
     if(!_isPresenceTracked()){ _stopHeartbeat(); return; }
     if(_presenceEnabled) return;
     _presenceEnabled = true;
+    _lastAliveAt = Date.now();
     _heartbeat();
-    if(!_hbInterval) _hbInterval = setInterval(_heartbeat, 30000);
+    if(!_hbInterval) _hbInterval = setInterval(async()=>{
+      await _checkSleepAndResume();
+      await _heartbeat();
+    }, 25000);
+    if(!_aliveInterval) _aliveInterval = setInterval(()=>{
+      _checkSleepAndResume();
+    }, 10000);
   }
 
   function _stopHeartbeat(){
     if(_hbInterval){ clearInterval(_hbInterval); _hbInterval = null; }
+    if(_aliveInterval){ clearInterval(_aliveInterval); _aliveInterval = null; }
     _presenceEnabled = false;
   }
 
-  // Visibility change → go offline when hidden / screen turns off, online when visible
+  // Switching tabs / minimizing keeps counting; returning after real sleep/screen-off pauses sleep gap & resumes
   document.addEventListener('visibilitychange', ()=>{
     if(!_isPresenceTracked()){ _stopHeartbeat(); return; }
-    if(document.hidden){
-      _sendBeacon('screen_off');
-      _stopHeartbeat();
-    } else {
-      _startHeartbeat();
+    if(!document.hidden){
+      _checkSleepAndResume().then(()=>{
+        if(Date.now() - _lastBeatAt >= 20000) _heartbeat();
+      });
     }
   });
+  window.addEventListener('focus', ()=>{
+    if(!_isPresenceTracked()){ _stopHeartbeat(); return; }
+    _checkSleepAndResume();
+  });
+  document.addEventListener('resume', ()=>{
+    if(!_isPresenceTracked()){ _stopHeartbeat(); return; }
+    _checkSleepAndResume().then(()=>_heartbeat());
+  });
 
-  // Page unload → go offline
-  window.addEventListener('beforeunload', ()=>{ _sendBeacon('offline'); });
-  window.addEventListener('pagehide',     ()=>{ _sendBeacon('offline'); });
+  // Page unload (top-level only) → stop counting on close
+  window.addEventListener('beforeunload', ()=>{
+    if(window.self === window.top) _sendBeacon('offline');
+  });
+  window.addEventListener('pagehide', ()=>{
+    if(window.self === window.top) _sendBeacon('offline');
+  });
 
   // Immediate start if token is present for a tracked role
   if(_isPresenceTracked()) _startHeartbeat();
@@ -4717,12 +4771,42 @@ async function submitSelfReview(e, id){
 const PRESENCE_VIEW_ROLES = new Set(['super_admin','admin','hr_manager','hr']);
 
 let _presenceAutoRefresh = null;
+let _presenceLiveTick = null;
+let _presenceLogTick = null;
+
+function _fmtActiveDuration(totalSec){
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  const pad = n => String(n).padStart(2, '0');
+  if(hrs > 0) return `${hrs}h ${pad(mins)}m ${pad(secs)}s`;
+  if(mins > 0) return `${mins}m ${pad(secs)}s`;
+  return `${secs}s`;
+}
+
+function _startPresenceLiveTick(){
+  clearInterval(_presenceLiveTick);
+  _presenceLiveTick = setInterval(()=>{
+    const panel = $('panel-presence');
+    if(!panel || !panel.classList.contains('active')){
+      clearInterval(_presenceLiveTick);
+      _presenceLiveTick = null;
+      return;
+    }
+    document.querySelectorAll('#presenceBody .presence-active-cell[data-online="1"]').forEach(cell=>{
+      const cur = (parseInt(cell.dataset.activeSecs || '0', 10) || 0) + 1;
+      cell.dataset.activeSecs = String(cur);
+      cell.textContent = _fmtActiveDuration(cur);
+    });
+  }, 1000);
+}
 
 async function refreshPresence(){
   const btn = $('presenceRefreshBtn');
   if(btn){ btn.disabled = true; btn.textContent = '↻ Refreshing…'; }
   try{
-    if(gToken && !document.hidden){
+    if(gToken){
       await fetch('/api/presence/heartbeat', {
         method:'POST',
         headers:{'Authorization':'Bearer '+gToken,'Content-Type':'application/json'},
@@ -4758,7 +4842,7 @@ async function loadPresence(){
 
   // Proactively ping heartbeat so the viewer is marked online fresh
   try {
-    if(gToken && !document.hidden){
+    if(gToken){
       fetch('/api/presence/heartbeat', {
         method:'POST',
         headers:{'Authorization':'Bearer '+gToken,'Content-Type':'application/json'},
@@ -4767,7 +4851,9 @@ async function loadPresence(){
     }
   } catch(_) {}
 
-  tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-muted);">Loading live presence data…</td></tr>`;
+  if(!tbody.querySelector('tr[data-presence-row]')){
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-muted);">Loading live presence data…</td></tr>`;
+  }
   try{
     const data = await api('/admin/presence');
     const users = data.users || [];
@@ -4797,14 +4883,12 @@ async function loadPresence(){
       const statusCls = isOnline ? 'online' : 'offline';
       const statusTxt = isOnline ? '● Online' : '● Offline';
       const lastSeen  = u.lastSeen ? _fmtPresenceTime(u.lastSeen) : '—';
-      const activeMin = u.todayActiveSeconds ? Math.round(u.todayActiveSeconds/60) : 0;
-      const activeStr = activeMin >= 60
-        ? `${Math.floor(activeMin/60)}h ${activeMin%60}m`
-        : (activeMin > 0 ? `${activeMin}m` : '—');
+      const activeSecs = Math.max(0, Math.floor(Number(u.todayActiveSeconds || 0)));
+      const activeStr = (activeSecs > 0 || isOnline) ? _fmtActiveDuration(activeSecs) : '—';
       const roleLabel = (u.role||'').replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
       const uid = u.adminId || u.id;
       const safeName = (u.name||u.email||'Unknown').replace(/'/g, "\\'");
-      return `<tr>
+      return `<tr data-presence-row="${uid}">
         <td>
           <a href="javascript:void(0)" onclick="openPresenceLog('${uid}','${safeName}')" style="color:var(--orange);font-weight:600;text-decoration:none;cursor:pointer;" title="Click to view full daily timeline">
             ${esc(u.name||u.email||'Unknown')}
@@ -4814,10 +4898,11 @@ async function loadPresence(){
         <td style="color:var(--text-muted);">${esc(u.department||'—')}</td>
         <td><span class="presence-status-badge ${statusCls}"><span class="presence-dot ${statusCls}"></span>${statusTxt}</span></td>
         <td style="color:var(--text-muted);font-size:0.8rem;">${lastSeen}</td>
-        <td style="color:var(--text-muted);">${activeStr}</td>
+        <td class="presence-active-cell" data-active-secs="${activeSecs}" data-online="${isOnline?'1':'0'}" style="color:${isOnline?'#22c55e':'var(--text-muted)'};font-variant-numeric:tabular-nums;font-weight:${isOnline?'600':'400'};">${activeStr}</td>
         <td><button class="btn btn-outline btn-sm" onclick="openPresenceLog('${uid}','${safeName}')">View Log</button></td>
       </tr>`;
     }).join('');
+    _startPresenceLiveTick();
 
   }catch(err){
     tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:#ef4444;">Error: ${esc(err.message)}</td></tr>`;
@@ -4860,6 +4945,8 @@ async function openPresenceLog(userId, name){
 }
 
 async function fetchPresenceLog(userId, name){
+  clearInterval(_presenceLogTick);
+  _presenceLogTick = null;
   const dateEl = $('presenceLogDate');
   const content = $('presenceLogContent');
   if(!content) return;
@@ -4868,16 +4955,15 @@ async function fetchPresenceLog(userId, name){
   try{
     const data = await api(`/admin/presence/${userId}/log?date=${date}`);
     const logs = data.logs || [];
-    const totalSec = data.totalActiveSeconds || 0;
-    const totalStr = totalSec >= 60
-      ? `${Math.floor(totalSec/3600)}h ${Math.floor((totalSec%3600)/60)}m`
-      : (totalSec > 0 ? `${totalSec}s` : '0m');
+    let totalSec = Math.max(0, Math.floor(Number(data.totalActiveSeconds || 0)));
+    const isOnlineNow = Boolean(data.isOnline);
+    const totalStr = _fmtActiveDuration(totalSec);
 
     if(!logs.length){
       content.innerHTML = `
         <div style="text-align:center;padding:32px;color:var(--text-muted);">
           No activity recorded for <strong>${date}</strong>.
-          <div style="font-size:0.8rem;margin-top:8px;">Activity is recorded when this user logs in, uses the portal, or logs out.</div>
+          <div style="font-size:0.8rem;margin-top:8px;">Activity is recorded when this user logs in, keeps using tabs, pauses on screen off, or logs out.</div>
         </div>`;
       return;
     }
@@ -4888,9 +4974,9 @@ async function fetchPresenceLog(userId, name){
       const dot   = isOn ? '#22c55e' : (isOff ? '#ef4444' : '#f59e0b');
       const icon  = isOn ? '🟢' : (log.event==='screen_off' ? '🖥️' : '🔴');
       const ts    = log.timestamp ? new Date(log.timestamp).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '—';
-      const label = isOn ? 'Came Online' : (log.event==='screen_off' ? 'Screen Off / Idle' : 'Went Offline');
-      const dur   = log.sessionDurationSeconds
-        ? ` <span style="color:var(--text-muted);font-size:0.78rem;">(session: ${Math.round(log.sessionDurationSeconds/60)}m)</span>`
+      const label = isOn ? 'Came Online' : (log.event==='screen_off' ? 'Screen Off / Paused' : 'Went Offline');
+      const dur   = (log.sessionDurationSeconds !== null && log.sessionDurationSeconds !== undefined)
+        ? ` <span style="color:var(--text-muted);font-size:0.78rem;">(session: ${_fmtActiveDuration(log.sessionDurationSeconds)})</span>`
         : '';
       return `<div style="display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.05);">
         <div style="margin-top:3px;font-size:1.1rem;">${icon}</div>
@@ -4903,25 +4989,41 @@ async function fetchPresenceLog(userId, name){
 
     content.innerHTML = `
       <div style="margin-bottom:14px;padding:10px 14px;border-radius:10px;background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.2);">
-        <span style="color:#22c55e;font-weight:700;">Total Active Today: ${totalStr}</span>
-        <span style="color:var(--text-muted);font-size:0.8rem;margin-left:12px;">${logs.length} events</span>
+        <span style="color:#22c55e;font-weight:700;">Total Active Today: <span id="presenceLogLiveTotal" style="font-variant-numeric:tabular-nums;">${totalStr}</span></span>
+        <span style="color:var(--text-muted);font-size:0.8rem;margin-left:12px;">${logs.length} events${isOnlineNow ? ' · Counting live' : ''}</span>
       </div>
       <div>${timeline}</div>`;
+
+    if(isOnlineNow){
+      _presenceLogTick = setInterval(()=>{
+        const el = $('presenceLogLiveTotal');
+        const overlay = $('hrmsModalOverlay');
+        if(!el || !overlay || overlay.style.display === 'none'){
+          clearInterval(_presenceLogTick);
+          _presenceLogTick = null;
+          return;
+        }
+        totalSec += 1;
+        el.textContent = _fmtActiveDuration(totalSec);
+      }, 1000);
+    }
   }catch(err){
     if(content) content.innerHTML = `<div style="text-align:center;padding:24px;color:#ef4444;">Error: ${esc(err.message)}</div>`;
   }
 }
 
-// Auto-refresh presence every 30s when that tab is active
+// Auto-refresh presence every 15s when that tab is active
 document.addEventListener('DOMContentLoaded', ()=>{
   document.addEventListener('click', e=>{
     const btn = e.target.closest('[data-tab]');
     if(btn && btn.dataset.tab === 'presence'){
       clearInterval(_presenceAutoRefresh);
       loadPresence();
-      _presenceAutoRefresh = setInterval(loadPresence, 30000);
+      _presenceAutoRefresh = setInterval(loadPresence, 15000);
     } else if(btn && btn.dataset.tab && btn.dataset.tab !== 'presence'){
       clearInterval(_presenceAutoRefresh);
+      clearInterval(_presenceLiveTick);
+      _presenceLiveTick = null;
     }
   });
 });

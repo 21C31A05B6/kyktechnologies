@@ -305,5 +305,53 @@ def test_08_live_presence_excludes_users_and_viewers(client):
     assert "employee@kyktechnologies.com" in emails
     assert "client@kyktechnologies.com" in emails
 
+
+def test_09_live_presence_preserves_session_start_and_pauses_on_screen_off(client):
+    """Verify heartbeats preserve session start, screen_off stops counting, and screen on resumes."""
+    from datetime import datetime, timedelta
+    from app import IST, _presence_cache, _presence_lock
+
+    admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
+    emp_token, _ = login(client, "employee@kyktechnologies.com", "Emp@12345")
+    emp_headers = {"Authorization": f"Bearer {emp_token}"}
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # Simulate employee having been online for 5 minutes
+    five_min_ago = (datetime.now(IST) - timedelta(minutes=5)).isoformat()
+    with _presence_lock:
+        entry = _presence_cache.get("employee@kyktechnologies.com")
+        assert entry is not None
+        entry["lastOnline"] = five_min_ago
+        entry["lastSeen"] = five_min_ago
+
+    # Heartbeat must NOT reset lastOnline back to now
+    hb_res = client.post("/api/presence/heartbeat", headers=emp_headers)
+    assert hb_res.status_code == 200
+    with _presence_lock:
+        entry_after = _presence_cache.get("employee@kyktechnologies.com")
+        assert entry_after["lastOnline"] == five_min_ago
+
+    pres_online = client.get("/api/admin/presence", headers=admin_headers).get_json()
+    emp_row = next(u for u in pres_online["users"] if u["email"] == "employee@kyktechnologies.com")
+    assert emp_row["status"] == "online"
+    assert emp_row["todayActiveSeconds"] >= 290
+
+    # Screen off pauses counting at that point
+    off_res = client.post("/api/presence/event", json={"event": "screen_off"}, headers=emp_headers)
+    assert off_res.status_code == 200
+    pres_off = client.get("/api/admin/presence", headers=admin_headers).get_json()
+    emp_off = next(u for u in pres_off["users"] if u["email"] == "employee@kyktechnologies.com")
+    assert emp_off["status"] == "offline"
+    paused_secs = emp_off["todayActiveSeconds"]
+    assert paused_secs >= 290
+
+    # Screen back on resumes counting from paused total
+    on_res = client.post("/api/presence/heartbeat", headers=emp_headers)
+    assert on_res.status_code == 200
+    pres_resumed = client.get("/api/admin/presence", headers=admin_headers).get_json()
+    emp_resumed = next(u for u in pres_resumed["users"] if u["email"] == "employee@kyktechnologies.com")
+    assert emp_resumed["status"] == "online"
+    assert emp_resumed["todayActiveSeconds"] >= paused_secs
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])
