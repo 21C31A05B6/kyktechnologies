@@ -334,59 +334,55 @@
       upgrade: false
     });
 
+    let reconnectTimer = null;
+
+    function _syncSocketAuthToken() {
+      const freshToken = localStorage.getItem(TOKEN_KEY) || localStorage.getItem('kyk_user_token') || gToken;
+      if (freshToken) gToken = freshToken;
+      if (socket) {
+        socket.auth = { token: gToken };
+        if (socket.io && socket.io.opts) {
+          socket.io.opts.auth = { token: gToken };
+          socket.io.opts.query = { token: gToken };
+        }
+      }
+    }
+
     socket.on('connect', () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       console.log('Connected to real-time communication server.');
       updateConnectionBadge(true);
+      if (currentConvId) {
+        socket.emit('join_conversation', { conversationId: currentConvId });
+      }
     });
 
-    let reconnectTimer = null;
+    if (socket.io && typeof socket.io.on === 'function') {
+      socket.io.on('reconnect_attempt', _syncSocketAuthToken);
+    }
 
     socket.on('disconnect', (reason) => {
       console.log('Disconnected from real-time server. Reason:', reason);
       updateConnectionBadge(false);
-      if (reason === 'io server disconnect' || reason === 'transport error' || reason === 'ping timeout' || reason === 'transport close') {
-        if (!reconnectTimer) {
-          reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            const freshToken = localStorage.getItem(TOKEN_KEY) || localStorage.getItem('kyk_user_token') || gToken;
-            if (freshToken) gToken = freshToken;
-            if (socket) {
-              socket.auth = { token: gToken };
-              if (socket.io && socket.io.opts) {
-                socket.io.opts.auth = { token: gToken };
-                socket.io.opts.query = { token: gToken };
-              }
-              try { socket.disconnect(); } catch (_) {}
-              setTimeout(() => { if (socket) socket.connect(); }, 200);
-            }
-          }, 1500);
-        }
+      // Only 'io server disconnect' disables built-in auto-reconnection; all other reasons auto-reconnect cleanly
+      if (reason === 'io server disconnect' && !reconnectTimer) {
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          _syncSocketAuthToken();
+          if (socket && !socket.connected) {
+            socket.connect();
+          }
+        }, 1500);
       }
     });
 
     socket.on('connect_error', (err) => {
       console.warn('Real-time connection warning:', err?.message || err);
       updateConnectionBadge(false);
-      const errMsg = String(err?.message || err || '');
-      if (errMsg.includes('400') || errMsg.includes('poll error') || errMsg.includes('xhr post error') || errMsg.includes('transport error')) {
-        const freshToken = localStorage.getItem(TOKEN_KEY) || localStorage.getItem('kyk_user_token') || gToken;
-        if (freshToken) gToken = freshToken;
-        if (!reconnectTimer) {
-          reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            if (socket) {
-              socket.auth = { token: gToken };
-              if (socket.io && socket.io.opts) {
-                socket.io.opts.auth = { token: gToken };
-                socket.io.opts.query = { token: gToken };
-              }
-              // Cleanly disconnect old session packets and reconnect with a fresh handshake session
-              try { socket.disconnect(); } catch (_) {}
-              setTimeout(() => { if (socket) socket.connect(); }, 200);
-            }
-          }, 1500);
-        }
-      }
+      _syncSocketAuthToken();
     });
 
     socket.on('connected_ready', data => {
@@ -712,7 +708,7 @@
   }
 
   async function selectConversation(convId) {
-    if (currentConvId && socket) {
+    if (currentConvId && socket && socket.connected) {
       socket.emit('leave_conversation', { conversationId: currentConvId });
     }
 
@@ -731,7 +727,7 @@
       renderChatHeader(conv);
     }
 
-    if (socket) {
+    if (socket && socket.connected) {
       socket.emit('join_conversation', { conversationId: convId });
     }
 
@@ -1070,11 +1066,13 @@
   }
 
   function handleTyping() {
-    if (!socket || !currentConvId) return;
+    if (!socket || !socket.connected || !currentConvId) return;
     socket.emit('typing_start', { conversationId: currentConvId });
     clearTimeout(typingTimeout);
     typingTimeout = setTimeout(() => {
-      socket.emit('typing_stop', { conversationId: currentConvId });
+      if (socket && socket.connected && currentConvId) {
+        socket.emit('typing_stop', { conversationId: currentConvId });
+      }
     }, 2500);
   }
 

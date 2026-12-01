@@ -191,19 +191,20 @@ def register_hrms_routes(app, deps):
 
         filtered = []
         for emp in rows:
-            if status and emp.get("status", "active").lower() != status.lower():
+            if status and (emp.get("status") or "active").lower() != status.lower():
                 continue
-            if dept and emp.get("department", "").lower() != dept.lower():
+            if dept and (emp.get("department") or "").lower() != dept.lower():
                 continue
-            if branch and emp.get("branch", "").lower() != branch.lower():
+            if branch and (emp.get("branch") or "").lower() != branch.lower():
                 continue
             if q:
-                name = emp.get("name", "").lower()
-                email = emp.get("email", "").lower()
-                code = emp.get("employeeCode", "").lower()
-                desig = emp.get("designation", "").lower()
+                name = (emp.get("name") or "").lower()
+                email = (emp.get("email") or "").lower()
+                code = (emp.get("employeeCode") or "").lower()
+                desig = (emp.get("designation") or "").lower()
                 if q not in name and q not in email and q not in code and q not in desig:
                     continue
+            filtered.append(emp)
         caller = request.admin
         caller_role = caller.get("role", "")
         norm_role = "super_admin" if caller_role in ("admin", "super_admin") else ("hr_manager" if caller_role in ("hr", "hr_manager") else caller_role)
@@ -742,8 +743,9 @@ def register_hrms_routes(app, deps):
         team = []
         for e in employees:
             if admin.get("role") in {"super_admin", "admin", "hr_manager"} or not my_dept or e.get("department") == my_dept:
-                is_present = any((a.get("adminEmail", "").lower() == e.get("email", "").lower() or a.get("adminId") == e.get("id")) and str(a.get("dayStatus", "")).lower() not in ("absent", "leave", "holiday") for a in att_today)
-                is_leave = any(l.get("employeeEmail", "").lower() == e.get("email", "").lower() or l.get("adminId") == e.get("id") for l in leaves_today)
+                e_email = (e.get("email") or "").lower()
+                is_present = any(((e_email and (a.get("adminEmail") or "").lower() == e_email) or a.get("adminId") == e.get("id")) and str(a.get("dayStatus") or "").lower() not in ("absent", "leave", "holiday") for a in att_today)
+                is_leave = any(((e_email and (l.get("employeeEmail") or "").lower() == e_email) or l.get("adminId") == e.get("id")) for l in leaves_today)
                 team.append({
                     **e,
                     "presentToday": is_present,
@@ -762,7 +764,7 @@ def register_hrms_routes(app, deps):
         dept_emps = [e for e in employees if admin.get("role") in {"super_admin", "admin", "hr_manager"} or not my_dept or e.get("department") == my_dept]
 
         att_rows = [a for a in (db.read("attendance") or []) if a.get("date") == req_date]
-        leaves = [l for l in (db.read("leave_requests") or []) if l.get("status") == "approved" and l.get("fromDate", "") <= req_date <= l.get("toDate", "")]
+        leaves = [l for l in (db.read("leave_requests") or []) if l.get("status") == "approved" and (l.get("fromDate") or "") <= req_date <= (l.get("toDate") or "")]
 
         rows = []
         present_cnt = 0
@@ -771,9 +773,9 @@ def register_hrms_routes(app, deps):
         absent_cnt = 0
 
         for e in dept_emps:
-            email = e.get("email", "").lower()
-            punch = next((a for a in att_rows if (a.get("adminEmail", "").lower() == email or a.get("adminId") == e.get("id"))), None)
-            on_leave = any((l.get("employeeEmail", "").lower() == email or l.get("adminId") == e.get("id")) for l in leaves)
+            email = (e.get("email") or "").lower()
+            punch = next((a for a in att_rows if ((email and (a.get("adminEmail") or "").lower() == email) or a.get("adminId") == e.get("id"))), None)
+            on_leave = any(((email and (l.get("employeeEmail") or "").lower() == email) or l.get("adminId") == e.get("id")) for l in leaves)
 
             if punch:
                 if str(punch.get("dayStatus", "")).lower() == "absent":
@@ -1111,10 +1113,10 @@ def register_hrms_routes(app, deps):
     @admin_required
     def get_my_payslips():
         admin = request.admin
-        my_email = admin.get("email", "").lower()
+        my_email = (admin.get("email") or "").lower()
         my_id = admin["id"]
-        slips = [p for p in db.read("payslips") if (p.get("employeeEmail", "").lower() == my_email or p.get("employeeId") == my_id) and p.get("status") == "published"]
-        slips.sort(key=lambda p: p.get("monthYear", ""), reverse=True)
+        slips = [p for p in (db.read("payslips") or []) if ((my_email and (p.get("employeeEmail") or "").lower() == my_email) or p.get("employeeId") == my_id) and p.get("status") == "published"]
+        slips.sort(key=lambda p: p.get("monthYear") or "", reverse=True)
         return jsonify(slips)
 
     @app.get("/api/payslips/<int:slip_id>")
@@ -1125,7 +1127,9 @@ def register_hrms_routes(app, deps):
             return error("Payslip not found.", 404)
 
         admin = request.admin
-        if slip.get("employeeEmail", "").lower() != admin.get("email", "").lower() and slip.get("employeeId") != admin["id"] and admin.get("role") not in {"super_admin", "admin", "hr_manager"}:
+        slip_email = (slip.get("employeeEmail") or "").lower()
+        admin_email = (admin.get("email") or "").lower()
+        if (not slip_email or slip_email != admin_email) and slip.get("employeeId") != admin["id"] and admin.get("role") not in {"super_admin", "admin", "hr_manager"}:
             return error("You are not authorized to view this payslip.", 403)
 
         company = (db.read("companies") or [{}])[0]
@@ -1224,7 +1228,7 @@ def register_hrms_routes(app, deps):
         temp_pwd = str(data.get("password") or "")
         if not temp_pwd:
             temp_pwd = secrets.token_urlsafe(12)
-        if not any(a.get("email", "").lower() == email.lower() for a in db.read("admins")):
+        if not any((a.get("email") or "").lower() == email.lower() for a in (db.read("admins") or [])):
             db.insert("admins", {
                 "name": name,
                 "email": email,
@@ -1255,7 +1259,8 @@ def register_hrms_routes(app, deps):
 
         # If caller is an employee, strictly limit to their own onboarding tasks (HR-04)
         if norm_role == "employee":
-            emp = next((e for e in db.read("employees") if e.get("email", "").lower() == caller.get("email", "").lower()), None)
+            caller_email = (caller.get("email") or "").lower()
+            emp = next((e for e in (db.read("employees") or []) if caller_email and (e.get("email") or "").lower() == caller_email), None)
             emp_id = emp["id"] if emp else -1
             rows = [r for r in rows if str(r.get("employeeId")) == str(emp_id)]
             return jsonify(rows)
@@ -1270,7 +1275,8 @@ def register_hrms_routes(app, deps):
     def get_my_onboarding_tasks():
         """Dedicated employee-scoped onboarding task listing (HR-04)."""
         caller = request.admin
-        emp = next((e for e in db.read("employees") if e.get("email", "").lower() == caller.get("email", "").lower()), None)
+        caller_email = (caller.get("email") or "").lower()
+        emp = next((e for e in (db.read("employees") or []) if caller_email and (e.get("email") or "").lower() == caller_email), None)
         if not emp:
             return jsonify([])
         rows = [r for r in db.read("onboarding_tasks") if str(r.get("employeeId")) == str(emp["id"])]
@@ -2006,16 +2012,20 @@ def register_hrms_routes(app, deps):
     @admin_required
     def get_user_notifications():
         admin = request.admin
-        my_id = admin["id"]
-        my_email = admin.get("email", "").lower()
-        my_role = admin.get("role", "employee")
+        my_id = admin.get("id")
+        my_email = (admin.get("email") or "").lower().strip()
+        my_role = (admin.get("role") or "employee").lower().strip()
 
         all_notifs = db.read("notifications") or []
         user_notifs = [
             n for n in all_notifs
-            if n.get("userId") == my_id or n.get("userEmail", "").lower() == my_email or n.get("role") in {my_role, "all"}
+            if isinstance(n, dict) and (
+                (my_id is not None and n.get("userId") is not None and str(n.get("userId")) == str(my_id))
+                or (my_email and (n.get("userEmail") or "").lower().strip() == my_email)
+                or ((n.get("role") or "").lower().strip() in {my_role, "all"})
+            )
         ]
-        user_notifs.sort(key=lambda n: n.get("createdAt", ""), reverse=True)
+        user_notifs.sort(key=lambda n: str(n.get("createdAt") or ""), reverse=True)
         return jsonify(user_notifs[:30])
 
     @app.post("/api/notifications/<int:notif_id>/read")
@@ -2029,10 +2039,16 @@ def register_hrms_routes(app, deps):
     @admin_required
     def mark_all_notifications_read():
         admin = request.admin
-        my_id = admin["id"]
-        my_email = admin.get("email", "").lower()
+        my_id = admin.get("id")
+        my_email = (admin.get("email") or "").lower().strip()
         for n in db.read("notifications") or []:
-            if n.get("userId") == my_id or n.get("userEmail", "").lower() == my_email or admin.get("role") in {"super_admin", "admin"}:
+            if not isinstance(n, dict):
+                continue
+            if (
+                (my_id is not None and n.get("userId") is not None and str(n.get("userId")) == str(my_id))
+                or (my_email and (n.get("userEmail") or "").lower().strip() == my_email)
+                or admin.get("role") in {"super_admin", "admin"}
+            ):
                 db.update("notifications", n["id"], {"read": True})
         return jsonify({"message": "All marked as read."})
 
@@ -2040,7 +2056,7 @@ def register_hrms_routes(app, deps):
     @admin_required
     def list_announcements():
         rows = db.read("announcements") or []
-        rows.sort(key=lambda a: (not a.get("pinned", False), a.get("createdAt", "")), reverse=True)
+        rows.sort(key=lambda a: (not a.get("pinned", False), a.get("createdAt") or ""), reverse=True)
         return jsonify(rows)
 
     @app.post("/api/announcements")
@@ -2294,11 +2310,12 @@ def register_hrms_routes(app, deps):
         emp_id = rec.get("employeeId")
         if emp_id:
             db.update("employees", emp_id, {"status": "resigned"})
-        email = rec.get("employeeEmail", "").lower()
-        for a in db.read("admins"):
-            if a.get("email", "").lower() == email:
-                db.update("admins", a["id"], {"status": "terminated"})
-                break
+        email = (rec.get("employeeEmail") or "").lower()
+        if email:
+            for a in db.read("admins") or []:
+                if (a.get("email") or "").lower() == email:
+                    db.update("admins", a["id"], {"status": "terminated"})
+                    break
 
         audit(request.admin, "offboarding_settled", f"Employee {rec.get('employeeName')} settled. INR {amount:,}")
         return jsonify({"message": "Offboarding settled and employee deactivated successfully."})

@@ -353,5 +353,33 @@ def test_09_live_presence_preserves_session_start_and_pauses_on_screen_off(clien
     assert emp_resumed["status"] == "online"
     assert emp_resumed["todayActiveSeconds"] >= paused_secs
 
+
+def test_10_notifications_handles_null_fields_without_500(client):
+    """Verify GET /api/notifications and POST /api/notifications/mark-read tolerate null userEmail/createdAt."""
+    admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    inserted = db.insert("notifications", {
+        "userId": None,
+        "userEmail": None,
+        "role": "all",
+        "title": "Null Field Notification",
+        "message": "Should not cause 500 error.",
+        "category": "info",
+        "read": False,
+        "createdAt": None,
+    })
+    try:
+        res = client.get("/api/notifications", headers=headers)
+        assert res.status_code == 200
+        rows = res.get_json()
+        assert isinstance(rows, list)
+        assert any(r.get("id") == inserted["id"] for r in rows)
+
+        mark_res = client.post("/api/notifications/mark-read", headers=headers)
+        assert mark_res.status_code == 200
+    finally:
+        db.remove("notifications", inserted["id"])
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])
