@@ -552,6 +552,34 @@ def _sync_user_remove(email):
         print(f"Warning: error removing user from separate table: {e}")
 
 
+def rename_user_email(old_email, new_email):
+    """Rename email on an existing User and linked role profile rows when an account email changes."""
+    old_e = (old_email or "").strip().lower()
+    new_e = (new_email or "").strip().lower()
+    if not old_e or not new_e or old_e == new_e:
+        return
+    try:
+        with _Session() as session:
+            user = session.scalars(select(User).where(User.email == old_e)).first()
+            if not user:
+                return
+            conflict = session.scalars(select(User).where(User.email == new_e)).first()
+            if conflict and conflict.id != user.id:
+                return
+            user.email = new_e
+            user.updated_at = datetime.now(timezone.utc)
+            for model in (Admin, Employee, HRManager, TeamLead, Recruiter, Client, ContentManager):
+                prof = session.scalars(select(model).where(model.user_id == user.id)).first()
+                if prof and hasattr(prof, "email"):
+                    prof.email = new_e
+            session.commit()
+        invalidate_cache("users")
+        invalidate_cache("admins")
+        invalidate_cache("employees")
+    except Exception as e:
+        print(f"Warning: error renaming user email {old_e} -> {new_e}: {e}")
+
+
 def insert(collection, row):
     col_lock = _get_collection_lock(collection)
     with col_lock, _Session() as session:

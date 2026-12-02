@@ -65,6 +65,8 @@ if _has_valid_db_url:
             revoke_session,
             health_check,
             invalidate_cache,
+            rename_user_email,
+            _sync_user_remove,
         )
     except Exception as e:
         print(f"Warning: Failed to load db_sql ({e}). Falling back to JSON store.")

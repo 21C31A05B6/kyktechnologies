@@ -417,8 +417,25 @@
                   <option value="inactive">inactive</option>
                   <option value="on_leave">on_leave</option>
                   <option value="probation">probation</option>
+                  <option value="suspended">suspended</option>
+                  <option value="terminated">terminated</option>
                 </select>
               </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+              <div class="field"><label>Employment type</label>
+                <select id="uEmpType">
+                  <option value="Full-time" selected>Full-time</option>
+                  <option value="Part-time">Part-time</option>
+                  <option value="Contract">Contract</option>
+                  <option value="Intern">Intern</option>
+                  <option value="C2C">C2C</option>
+                  <option value="W2">W2</option>
+                  <option value="OPT">OPT</option>
+                </select>
+              </div>
+              <div class="field"><label>Basic salary</label><input id="uBasicSalary" type="number" min="0" step="any" placeholder="e.g. 50000" /></div>
             </div>
 
             <div style="display:flex;gap:10px;margin-block-start:8px;">
@@ -581,7 +598,7 @@
   </div>
 
   <script src="/js/main.js?v=20261124-nav-v2" defer></script>
-  <script src="/js/dash-common.js?v=20261201-v38"></script>
+  <script src="/js/dash-common.js?v=20261202-v40"></script>
 </body>
 
 </html>

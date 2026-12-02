@@ -3041,25 +3041,209 @@ def admin_leave_decision(leave_id):
 
 # ─────────────────────────────────────────── admin: user management (super_admin only)
 
+_ACCOUNT_STAFF_EMPLOYEE_ROLES = {
+    "employee", "team_lead", "manager", "hr_manager", "hr", "recruiter", "content_manager"
+}
+
+_USER_RELATED_COLLECTIONS = (
+    ("attendance", "attendance"),
+    ("daily_reports", "dailyReports"),
+    ("leave_requests", "leaveRequests"),
+    ("leave_balances", "leaveBalances"),
+    ("timesheets", "timesheets"),
+    ("payslips", "payslips"),
+    ("onboarding_tasks", "onboardingTasks"),
+    ("performance_goals", "performanceGoals"),
+    ("performance_reviews", "performanceReviews"),
+    ("offboarding_records", "offboardingRecords"),
+    ("documents", "documents"),
+    ("presence_logs", "presenceLogs"),
+    ("notifications", "notifications"),
+)
+
+
+def _invalidate_account_caches(user_id=None, emails=None, clear_presence=False):
+    """Clear in-memory admin/user indexes, cached user records, and optional presence cache."""
+    if user_id is not None:
+        with _user_record_lock:
+            _user_record_cache.pop(user_id, None)
+    norm_emails = []
+    for em in (emails or []):
+        em_s = (em or "").strip().lower()
+        if em_s:
+            norm_emails.append(em_s)
+            invalidate_admin_idx(em_s)
+            invalidate_user_idx(em_s)
+    if not norm_emails:
+        invalidate_admin_idx()
+        invalidate_user_idx()
+    if clear_presence:
+        with _presence_lock:
+            if user_id is not None:
+                _presence_cache.pop(str(user_id), None)
+            for em_s in norm_emails:
+                _presence_cache.pop(em_s, None)
+
+
+def _revoke_sessions_for_account(admin_id=None, portal_user_ids=None, emails=None):
+    """Revoke every active session belonging to this admin/portal account and disconnect sockets."""
+    portal_ids = set(portal_user_ids or [])
+    for s in list(db.read("sessions") or []):
+        otype = s.get("ownerType")
+        oid = s.get("ownerId")
+        match_admin = admin_id is not None and otype == "admin" and str(oid) == str(admin_id)
+        match_portal = otype == "user" and oid in portal_ids
+        if match_admin or match_portal:
+            jti = s.get("jti")
+            if jti:
+                _revoke_session(jti)
+            elif s.get("id") is not None:
+                db.remove("sessions", s["id"])
+    try:
+        import chat_api
+        if admin_id is not None:
+            chat_api.disconnect_sockets_for_user(admin_id)
+        for pid in portal_ids:
+            chat_api.disconnect_sockets_for_user(pid)
+        for em in (emails or []):
+            em_s = (em or "").strip().lower()
+            if em_s and hasattr(db, "get_users"):
+                for su in (db.get_users() or []):
+                    if (su.get("email") or "").strip().lower() == em_s:
+                        chat_api.disconnect_sockets_for_user(su.get("id"))
+    except Exception:
+        pass
+
+
+def _collect_account_related_records(user):
+    """Collect linked employee, portal user, session, and HRMS records for an account."""
+    admin_id = user.get("id")
+    email = (user.get("email") or "").strip().lower()
+
+    matched_employees = [
+        e for e in (db.read("employees") or [])
+        if email and (e.get("email") or "").strip().lower() == email
+    ]
+    emp_ids = {e.get("id") for e in matched_employees if e.get("id") is not None}
+
+    matched_portal_users = [
+        u for u in (db.read("users") or [])
+        if email and (u.get("email") or "").strip().lower() == email
+    ]
+    portal_ids = {u.get("id") for u in matched_portal_users if u.get("id") is not None}
+
+    def _matches_row(collection, row):
+        rid = row.get("adminId")
+        eid = row.get("employeeId")
+        uid = row.get("userId")
+        rem = (row.get("adminEmail") or row.get("email") or row.get("userEmail") or "").strip().lower()
+        if collection == "documents":
+            if row.get("isCompanyPolicy") or row.get("category") == "policy":
+                return False
+            return (eid in emp_ids) or (row.get("ownerId") == admin_id)
+        if collection == "notifications":
+            return (uid is not None and str(uid) == str(admin_id)) or (email and (row.get("userEmail") or "").strip().lower() == email)
+        if collection == "presence_logs":
+            return (
+                (rid is not None and str(rid) == str(admin_id))
+                or (uid is not None and (str(uid) == str(admin_id) or uid in portal_ids))
+                or (email and rem == email)
+            )
+        if collection == "payslips":
+            return (eid in emp_ids) or (email and rem == email)
+        return (
+            (rid is not None and str(rid) == str(admin_id))
+            or (eid is not None and eid in emp_ids)
+            or (email and rem == email)
+        )
+
+    related = {}
+    for col, _key in _USER_RELATED_COLLECTIONS:
+        related[col] = [r for r in (db.read(col) or []) if _matches_row(col, r)]
+
+    matched_sessions = [
+        s for s in (db.read("sessions") or [])
+        if (s.get("ownerType") == "admin" and str(s.get("ownerId")) == str(admin_id))
+        or (s.get("ownerType") == "user" and s.get("ownerId") in portal_ids)
+    ]
+    related["sessions"] = matched_sessions
+    return matched_employees, matched_portal_users, related
+
+
+def _format_admin_user_payload(u, emp_by_email=None):
+    email_key = (u.get("email") or "").strip().lower()
+    emp = (emp_by_email or {}).get(email_key) if email_key else None
+    return {
+        "id": u["id"],
+        "name": u.get("name", ""),
+        "email": u.get("email", ""),
+        "passwordSet": bool(u.get("passwordHash")),
+        "role": u.get("role", "viewer"),
+        "phone": u.get("phone", "") or (emp.get("phone", "") if emp else ""),
+        "department": u.get("department", "") or (emp.get("department", "") if emp else ""),
+        "designation": u.get("designation", "") or (emp.get("designation", "") if emp else ""),
+        "joiningDate": u.get("joiningDate", "") or (emp.get("joiningDate", "") if emp else ""),
+        "status": u.get("status", "active"),
+        "shift": u.get("shift", "morning") or (emp.get("shift", "morning") if emp else "morning"),
+        "employeeCode": emp.get("employeeCode", "") if emp else "",
+        "employmentType": u.get("employmentType", "") or (emp.get("employmentType", "") if emp else ""),
+        "basicSalary": u.get("basicSalary") if u.get("basicSalary") is not None else (emp.get("basicSalary") if emp else None),
+        "createdAt": u.get("createdAt", ""),
+    }
+
+
 @app.get("/api/admin/users")
 @role_required()   # empty → only super_admin (role_required always allows super_admin)
 def admin_list_users():
     users = db.read("admins")
-    safe  = [{
-        "id": u["id"],
-        "name": u.get("name",""),
-        "email": u.get("email",""),
-        "passwordSet": bool(u.get("passwordHash")),
-        "role": u.get("role","viewer"),
-        "phone": u.get("phone",""),
-        "department": u.get("department",""),
-        "designation": u.get("designation",""),
-        "joiningDate": u.get("joiningDate",""),
-        "status": u.get("status","active"),
-        "shift": u.get("shift","morning"),
-        "createdAt": u.get("createdAt","")
-    } for u in users]
+    emp_by_email = {
+        (e.get("email") or "").strip().lower(): e
+        for e in (db.read("employees") or [])
+        if e.get("email")
+    }
+    safe = [_format_admin_user_payload(u, emp_by_email) for u in users]
     return jsonify(safe)
+
+
+@app.get("/api/admin/users/<int:user_id>/details")
+@role_required()
+def admin_get_user_details(user_id):
+    """Return full account, linked employee profile, and related record counts prior to delete/edit."""
+    user = db.find("admins", user_id)
+    if not user:
+        return error("User not found.", 404)
+    matched_employees, matched_portal_users, related = _collect_account_related_records(user)
+    emp = matched_employees[0] if matched_employees else None
+    account = _format_admin_user_payload(user, {(emp.get("email") or "").strip().lower(): emp} if emp else None)
+
+    related_counts = {api_key: len(related.get(col, [])) for col, api_key in _USER_RELATED_COLLECTIONS}
+    related_counts["sessions"] = len(related.get("sessions", []))
+    related_counts["employees"] = len(matched_employees)
+    related_counts["portalUsers"] = len(matched_portal_users)
+    total_related = sum(related_counts.values())
+
+    return jsonify({
+        "account": account,
+        "employee": {
+            "id": emp.get("id"),
+            "employeeCode": emp.get("employeeCode", ""),
+            "employmentType": emp.get("employmentType", ""),
+            "basicSalary": emp.get("basicSalary"),
+            "department": emp.get("department", ""),
+            "designation": emp.get("designation", ""),
+            "joiningDate": emp.get("joiningDate", ""),
+            "shift": emp.get("shift", "morning"),
+            "status": emp.get("status", "active"),
+            "phone": emp.get("phone", ""),
+        } if emp else None,
+        "portalUser": {
+            "id": matched_portal_users[0].get("id"),
+            "email": matched_portal_users[0].get("email", ""),
+            "role": matched_portal_users[0].get("role", "user"),
+        } if matched_portal_users else None,
+        "relatedCounts": related_counts,
+        "totalRelatedRecords": total_related,
+    })
 
 
 @app.post("/api/admin/users")
@@ -3071,6 +3255,12 @@ def admin_create_user():
     password = str(data.get("password") or "")
     role     = clean(data.get("role","viewer"), 40)
     shift    = clean(data.get("shift", "morning"), 20).lower() or "morning"
+    emp_type = clean(data.get("employmentType", ""), 40) or "Full-time"
+    basic_sal_raw = data.get("basicSalary")
+    try:
+        basic_salary = max(0, float(basic_sal_raw)) if basic_sal_raw not in (None, "") else 50000
+    except (TypeError, ValueError):
+        basic_salary = 50000
     if not name or not valid_email(email) or not password:
         return error("Name, valid email and password are required.")
     if role not in ROLES:
@@ -3090,14 +3280,16 @@ def admin_create_user():
         "joiningDate":   clean(data.get("joiningDate", ""), 10),
         "status":        clean(data.get("status", "active"), 30) or "active",
         "shift":         shift if shift in SHIFT_SCHEDULES else "morning",
+        "employmentType": emp_type,
+        "basicSalary":   basic_salary,
     })
     # If the user role is an employee/staff role, also sync to employees table if not already present
-    if role in ("employee", "team_lead", "manager", "hr_manager", "hr", "recruiter", "content_manager"):
+    if role in _ACCOUNT_STAFF_EMPLOYEE_ROLES:
         matching_emp = next((e for e in (db.read("employees") or []) if e.get("email","").lower() == email), None)
         if matching_emp:
             emp_patch = {}
-            for k in ("name", "department", "designation", "phone", "joiningDate", "status", "shift"):
-                if user.get(k): emp_patch[k] = user[k]
+            for k in ("name", "department", "designation", "phone", "joiningDate", "status", "shift", "employmentType", "basicSalary"):
+                if user.get(k) not in (None, ""): emp_patch[k] = user[k]
             if emp_patch: db.update("employees", matching_emp["id"], emp_patch)
         else:
             all_emps = db.read("employees") or []
@@ -3111,12 +3303,11 @@ def admin_create_user():
                 "designation": clean(data.get("designation", ""), 120) or role.replace("_", " ").title(),
                 "joiningDate": clean(data.get("joiningDate", ""), 10) or _today_iso(),
                 "status": clean(data.get("status", "active"), 30) or "active",
-                "employmentType": "Full-time",
-                "basicSalary": 50000,
+                "employmentType": emp_type,
+                "basicSalary": basic_salary,
                 "shift": shift if shift in SHIFT_SCHEDULES else "morning",
             })
-    invalidate_admin_idx(email)
-    invalidate_user_idx(email)
+    _invalidate_account_caches(user_id=user["id"], emails=[email])
     audit(request.admin, "user_created", f"{email} ({role})")
     return jsonify({"id": user["id"], "name": name, "email": email, "role": role}), 201
 
@@ -3129,9 +3320,21 @@ def admin_update_user(user_id):
     user = db.find("admins", user_id)
     if not user:
         return error("User not found.", 404)
+    old_email = (user.get("email") or "").strip().lower()
     patch = {}
     if "name" in data:
-        patch["name"] = clean(data["name"], 120)
+        cleaned_name = clean(data["name"], 120)
+        if not cleaned_name:
+            return error("Name cannot be empty.")
+        patch["name"] = cleaned_name
+    if "email" in data:
+        new_email = clean(data["email"], 160).lower()
+        if not valid_email(new_email):
+            return error("Please enter a valid email address.")
+        if new_email != old_email:
+            if any((u.get("email") or "").strip().lower() == new_email and u.get("id") != user_id for u in (db.read("admins") or [])):
+                return error("Another account with that email already exists.", 409)
+            patch["email"] = new_email
     if "role" in data:
         if data["role"] not in ROLES:
             return error(f"Unknown role. Valid: {', '.join(ROLES)}")
@@ -3139,14 +3342,21 @@ def admin_update_user(user_id):
         if user_id == me["id"] and data["role"] != "super_admin":
             return error("You cannot change your own role.")
         patch["role"] = data["role"]
-    if "password" in data:
+    password_changed = False
+    if "password" in data and str(data["password"]):
         pw = str(data["password"])
         if len(pw) < 8:
             return error("Password must be at least 8 characters.")
         patch["passwordHash"] = hash_password(pw)
-    for field, limit in (("department", 120), ("designation", 120), ("phone", 50), ("joiningDate", 10), ("status", 30)):
+        password_changed = True
+    for field, limit in (("department", 120), ("designation", 120), ("phone", 50), ("joiningDate", 10), ("status", 30), ("employmentType", 40)):
         if field in data:
             patch[field] = clean(data[field], limit)
+    if "basicSalary" in data and data["basicSalary"] not in (None, ""):
+        try:
+            patch["basicSalary"] = max(0, float(data["basicSalary"]))
+        except (TypeError, ValueError):
+            return error("Basic salary must be a valid number.")
     if "shift" in data:
         shift = clean(data["shift"], 20).lower()
         if shift not in SHIFT_SCHEDULES:
@@ -3154,48 +3364,129 @@ def admin_update_user(user_id):
         patch["shift"] = shift
     if not patch:
         return error("Nothing to update.")
+
+    target_email = patch.get("email", old_email)
+    if "email" in patch and hasattr(db, "rename_user_email"):
+        db.rename_user_email(old_email, target_email)
+
     updated = db.update("admins", user_id, patch)
-    # Sync updated profile fields to matching employee record if any
-    matching_emp = next((e for e in (db.read("employees") or []) if e.get("email","").lower() == updated.get("email","").lower()), None)
+
+    # Sync updated profile fields (including email rename) to matching employee record
+    matching_emp = next(
+        (e for e in (db.read("employees") or [])
+         if (e.get("email") or "").strip().lower() in (old_email, target_email)),
+        None
+    )
+    target_role = updated.get("role", user.get("role", "viewer"))
     if matching_emp:
         emp_sync = {}
-        for fld in ("name", "department", "designation", "phone", "joiningDate", "status", "shift"):
+        for fld in ("name", "email", "department", "designation", "phone", "joiningDate", "status", "shift", "employmentType", "basicSalary"):
             if fld in patch:
                 emp_sync[fld] = patch[fld]
         if emp_sync:
             db.update("employees", matching_emp["id"], emp_sync)
-    invalidate_admin_idx(user.get("email"))
-    invalidate_admin_idx(updated.get("email"))
-    invalidate_user_idx(user.get("email"))
-    invalidate_user_idx(updated.get("email"))
-    audit(request.admin, "user_updated", f"user {user_id}")
-    return jsonify({"id": updated["id"], "name": updated.get("name"), "email": updated.get("email"), "role": updated.get("role")})
+    elif target_role in _ACCOUNT_STAFF_EMPLOYEE_ROLES:
+        all_emps = db.read("employees") or []
+        db.insert("employees", {
+            "employeeCode": f"KYK-{len(all_emps) + 1:03d}",
+            "name": updated.get("name", ""),
+            "email": target_email,
+            "phone": updated.get("phone", ""),
+            "department": updated.get("department", "") or "General",
+            "designation": updated.get("designation", "") or target_role.replace("_", " ").title(),
+            "joiningDate": updated.get("joiningDate", "") or _today_iso(),
+            "status": updated.get("status", "active") or "active",
+            "employmentType": updated.get("employmentType", "") or "Full-time",
+            "basicSalary": updated.get("basicSalary") if updated.get("basicSalary") is not None else 50000,
+            "shift": updated.get("shift", "morning") or "morning",
+        })
+
+    # If a portal user account shares the old email, keep its email/name/status synced too
+    for pu in (db.read("users") or []):
+        if (pu.get("email") or "").strip().lower() == old_email:
+            pu_patch = {}
+            if "email" in patch: pu_patch["email"] = target_email
+            if "name" in patch: pu_patch["name"] = patch["name"]
+            if "status" in patch: pu_patch["status"] = patch["status"]
+            if pu_patch:
+                db.update("users", pu["id"], pu_patch)
+
+    new_status = updated.get("status", "active")
+    if password_changed or new_status in {"suspended", "terminated", "inactive"}:
+        portal_ids = {
+            u.get("id") for u in (db.read("users") or [])
+            if (u.get("email") or "").strip().lower() in (old_email, target_email)
+        }
+        _revoke_sessions_for_account(admin_id=user_id, portal_user_ids=portal_ids, emails=[old_email, target_email])
+
+    _invalidate_account_caches(
+        user_id=user_id,
+        emails=[old_email, target_email],
+        clear_presence=(new_status in {"suspended", "terminated", "inactive"}),
+    )
+    audit(request.admin, "user_updated", f"user {user_id} ({target_email})")
+    emp_after = next((e for e in (db.read("employees") or []) if (e.get("email") or "").strip().lower() == target_email), None)
+    return jsonify(_format_admin_user_payload(updated, {target_email: emp_after} if emp_after else None))
 
 
 @app.delete("/api/admin/users/<int:user_id>")
 @role_required()
 def admin_delete_user(user_id):
-    """Soft-delete by default: sets status to 'terminated' so attendance,
-    payroll, and audit history referencing this user stay intact. Pass
-    ?hard=true to permanently remove the record instead (rarely needed —
-    e.g. cleaning up a genuine test/duplicate account)."""
+    """Delete an account. With ?hard=true, permanently deletes the account, linked
+    employee/portal records, and all related database records, and revokes all active
+    sessions/credentials immediately."""
     me = request.admin
     if user_id == me["id"]:
         return error("You cannot delete your own account.")
     user = db.find("admins", user_id)
     if not user:
         return error("User not found.", 404)
-    email = user.get("email", "")
+    email = (user.get("email") or "").strip().lower()
+    matched_employees, matched_portal_users, related = _collect_account_related_records(user)
+    portal_ids = {u.get("id") for u in matched_portal_users if u.get("id") is not None}
+
+    # Always revoke active sessions and disconnect sockets immediately so existing tokens stop working
+    _revoke_sessions_for_account(admin_id=user_id, portal_user_ids=portal_ids, emails=[email])
+
     hard = request.args.get("hard", "").lower() == "true"
     if hard:
+        deleted_counts = {}
+        for col, api_key in _USER_RELATED_COLLECTIONS:
+            count = 0
+            for row in related.get(col, []):
+                if row.get("id") is not None and db.remove(col, row["id"]):
+                    count += 1
+            deleted_counts[api_key] = count
+
+        emp_deleted = 0
+        for emp in matched_employees:
+            if emp.get("id") is not None and db.remove("employees", emp["id"]):
+                emp_deleted += 1
+        deleted_counts["employees"] = emp_deleted
+
+        portal_deleted = 0
+        for pu in matched_portal_users:
+            if pu.get("id") is not None and db.remove("users", pu["id"]):
+                portal_deleted += 1
+        deleted_counts["portalUsers"] = portal_deleted
+        deleted_counts["sessions"] = len(related.get("sessions", []))
+
         db.remove("admins", user_id)
-        invalidate_admin_idx(email)
-        invalidate_user_idx(email)
+        if hasattr(db, "_sync_user_remove") and email:
+            db._sync_user_remove(email)
+
+        _invalidate_account_caches(user_id=user_id, emails=[email], clear_presence=True)
         audit(me, "user_deleted_hard", email or str(user_id))
-        return jsonify({"message": "User permanently deleted."})
+        return jsonify({
+            "message": "User and all associated records permanently deleted.",
+            "deletedRecords": deleted_counts,
+        })
+
     updated = db.update("admins", user_id, {"status": "terminated"})
-    invalidate_admin_idx(email)
-    invalidate_user_idx(email)
+    for emp in matched_employees:
+        if emp.get("id") is not None:
+            db.update("employees", emp["id"], {"status": "terminated"})
+    _invalidate_account_caches(user_id=user_id, emails=[email], clear_presence=True)
     audit(me, "user_terminated", email or str(user_id))
     return jsonify({"message": "User deactivated (soft-deleted).", "user": updated})
 

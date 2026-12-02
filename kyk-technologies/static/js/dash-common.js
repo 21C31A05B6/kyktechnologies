@@ -2021,10 +2021,12 @@ function editUser(u){
   if($('uJoinDate')) $('uJoinDate').value=u.joiningDate||'';
   if($('uShift')) $('uShift').value=u.shift||'morning';
   if($('uStatus')) $('uStatus').value=u.status||'active';
+  if($('uEmpType')) $('uEmpType').value=u.employmentType||'Full-time';
+  if($('uBasicSalary')) $('uBasicSalary').value=(u.basicSalary!=null && u.basicSalary!=='')?u.basicSalary:'';
   if($('userFormTitle')) $('userFormTitle').textContent='Edit User: '+(u.name||u.email);
   const badge=$('userFormTypeBadge');
   if(badge){
-    badge.textContent='Editing User';
+    badge.textContent='Editing User'+(u.employeeCode ? ' · '+u.employeeCode : '');
     badge.style.display='inline-flex';
     badge.style.background='rgba(255,255,255,.1)';
     badge.style.color='var(--cream)';
@@ -2047,6 +2049,8 @@ function resetUserForm(){
   if($('uJoinDate')) $('uJoinDate').value='';
   if($('uShift')) $('uShift').value='morning';
   if($('uStatus')) $('uStatus').value='active';
+  if($('uEmpType')) $('uEmpType').value='Full-time';
+  if($('uBasicSalary')) $('uBasicSalary').value='';
   $('userSubmitBtn').textContent='Create user';
   $('userCancelBtn').style.display='none';
   const badge=$('userFormTypeBadge');
@@ -2059,7 +2063,108 @@ function resetUserForm(){
   if(msg) msg.textContent='';
 }
 on('userCancelBtn','click',resetUserForm);
-async function deleteUser(id,email){ if(!confirm('Delete user: '+email+'?')) return; try{await api('/admin/users/'+id,{method:'DELETE'});loadUsers();}catch(e){alert(e.message);}}
+async function deleteUser(id,email){
+  let details;
+  try{
+    details = await api('/admin/users/'+id+'/details');
+  }catch(e){
+    alert(e.message || 'Could not load user details.');
+    return;
+  }
+  const acc = details.account || {};
+  const emp = details.employee || null;
+  const counts = details.relatedCounts || {};
+  const detailRows = [
+    ['Full Name', acc.name || '—'],
+    ['Email', acc.email || email || '—'],
+    ['Role', (acc.role || 'viewer').replace(/_/g, ' ')],
+    ['Status', acc.status || 'active'],
+    ['Phone', acc.phone || (emp && emp.phone) || '—'],
+    ['Department', acc.department || (emp && emp.department) || '—'],
+    ['Designation', acc.designation || (emp && emp.designation) || '—'],
+    ['Shift', acc.shift || (emp && emp.shift) || '—'],
+    ['Joining Date', acc.joiningDate || (emp && emp.joiningDate) || '—'],
+    ['Password', acc.passwordSet ? 'Protected' : 'Not set'],
+    ['Created At', acc.createdAt ? new Date(acc.createdAt).toLocaleString() : '—'],
+  ];
+  if(emp){
+    detailRows.push(
+      ['Employee Code', emp.employeeCode || '—'],
+      ['Employment Type', emp.employmentType || '—'],
+      ['Basic Salary', emp.basicSalary != null ? String(emp.basicSalary) : '—']
+    );
+  }
+  const relatedLabels = [
+    ['employees', 'Employee profile'],
+    ['portalUsers', 'Portal user account'],
+    ['sessions', 'Active login sessions'],
+    ['attendance', 'Attendance records'],
+    ['dailyReports', 'Daily reports'],
+    ['leaveRequests', 'Leave requests'],
+    ['leaveBalances', 'Leave balances'],
+    ['timesheets', 'Timesheets'],
+    ['payslips', 'Payslips'],
+    ['onboardingTasks', 'Onboarding tasks'],
+    ['performanceGoals', 'Performance goals'],
+    ['performanceReviews', 'Performance reviews'],
+    ['offboardingRecords', 'Offboarding records'],
+    ['documents', 'Personal documents'],
+    ['presenceLogs', 'Presence logs'],
+    ['notifications', 'Notifications'],
+  ];
+  const nonZeroCounts = relatedLabels.filter(([k]) => (counts[k] || 0) > 0);
+  const detailsGridHtml = detailRows.map(([k, v]) => `
+    <div style="padding:8px 10px;background:rgba(255,255,255,0.03);border:1px solid var(--glass-border);border-radius:8px;">
+      <div style="font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;color:var(--steel);margin-bottom:2px;">${esc(k)}</div>
+      <div style="font-size:.86rem;color:var(--ink);font-weight:500;overflow-wrap:anywhere;">${esc(v)}</div>
+    </div>
+  `).join('');
+  const relatedSummaryHtml = nonZeroCounts.length
+    ? nonZeroCounts.map(([k, lbl]) => `<span class="badge" style="background:rgba(239,68,68,.12);color:#fca5a5;border:1px solid rgba(239,68,68,.28);">${esc(lbl)}: ${counts[k]}</span>`).join('')
+    : '<span style="color:var(--steel);font-size:.82rem;">No extra activity records linked beyond this account.</span>';
+
+  openHrmsModal('⚠️ Confirm Permanent User Deletion', `
+    <div style="padding:12px 14px;border-radius:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#fecaca;font-size:.85rem;margin-bottom:14px;">
+      You are about to permanently delete <strong>${esc(acc.name || acc.email || email)}</strong> and all associated database records. Their login credentials and active sessions will stop working immediately.
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin-bottom:14px;">
+      ${detailsGridHtml}
+    </div>
+    <div style="margin-bottom:16px;">
+      <div style="font-size:.74rem;text-transform:uppercase;letter-spacing:.06em;color:var(--steel);margin-bottom:8px;">
+        Related Database Records To Be Deleted (${Number(details.totalRelatedRecords || 0)})
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">${relatedSummaryHtml}</div>
+    </div>
+    <div id="confirmDeleteErr" class="form-msg" style="margin-bottom:10px;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;">
+      <button type="button" class="btn btn-outline" id="confirmDeleteCancelBtn">Cancel</button>
+      <button type="button" class="btn btn-primary" id="confirmDeleteProceedBtn" style="background:#dc2626;border-color:#dc2626;">Confirm &amp; Delete All Data</button>
+    </div>
+  `, true);
+
+  const cancelBtn = $('confirmDeleteCancelBtn');
+  const proceedBtn = $('confirmDeleteProceedBtn');
+  const errBox = $('confirmDeleteErr');
+  if(cancelBtn) cancelBtn.addEventListener('click', closeHrmsModal);
+  if(proceedBtn) proceedBtn.addEventListener('click', async () => {
+    proceedBtn.disabled = true;
+    proceedBtn.textContent = 'Deleting...';
+    if(cancelBtn) cancelBtn.disabled = true;
+    try{
+      const res = await api('/admin/users/'+id+'?hard=true', { method:'DELETE' });
+      closeHrmsModal();
+      if($('userEditId') && $('userEditId').value === String(id)) resetUserForm();
+      setFormMsg($('userMsg'), res.message || 'User and all associated records permanently deleted.', true);
+      loadUsers();
+    }catch(err){
+      if(errBox) setFormMsg(errBox, err.message || 'Failed to delete user.', false);
+      proceedBtn.disabled = false;
+      proceedBtn.textContent = 'Confirm & Delete All Data';
+      if(cancelBtn) cancelBtn.disabled = false;
+    }
+  });
+}
 on('userForm','submit',async e=>{
   e.preventDefault();
   const msg=$('userMsg');
@@ -2073,8 +2178,11 @@ on('userForm','submit',async e=>{
     designation:$('uDesig')?$('uDesig').value:'',
     joiningDate:$('uJoinDate')?$('uJoinDate').value:'',
     shift:$('uShift')?$('uShift').value:'morning',
-    status:$('uStatus')?$('uStatus').value:'active'
+    status:$('uStatus')?$('uStatus').value:'active',
+    employmentType:$('uEmpType')?$('uEmpType').value:'Full-time'
   };
+  const salVal = $('uBasicSalary') ? $('uBasicSalary').value : '';
+  if(salVal !== '') payload.basicSalary = Number(salVal);
   const pw=$('uPassword').value;
   if(pw) payload.password=pw;
   if(!editId && !pw){setFormMsg(msg,'Password is required for new users.',false);return;}

@@ -416,5 +416,89 @@ def test_11_user_dashboard_details_and_login_index_redirect(client):
     assert "loginButton.dataset.redirect || '/index.html'" in js_res.get_data(as_text=True)
 
 
+def test_12_admin_user_full_edit_details_and_hard_delete(client):
+    """Verify full account edit (including email & employee fields), delete preview details, and complete permanent deletion."""
+    admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    orig_email = "lifecycle.staff@kyktechnologies.com"
+    new_email = "lifecycle.staff.updated@kyktechnologies.com"
+
+    # 1. Create staff/employee account
+    create_res = client.post("/api/admin/users", headers=admin_headers, json={
+        "name": "Lifecycle Staff",
+        "email": orig_email,
+        "password": "Password@123",
+        "role": "employee",
+        "department": "Engineering & Product",
+        "designation": "Software Engineer",
+        "phone": "+91 90000 11111",
+        "joiningDate": "2026-01-10",
+        "shift": "morning",
+        "status": "active",
+        "employmentType": "Full-time",
+        "basicSalary": 65000,
+    })
+    assert create_res.status_code == 201
+    created_id = create_res.get_json()["id"]
+
+    # Log in as the created employee and generate presence + attendance records
+    emp_token, _ = login(client, orig_email, "Password@123")
+    emp_headers = {"Authorization": f"Bearer {emp_token}"}
+    assert client.post("/api/presence/heartbeat", headers=emp_headers).status_code == 200
+
+    # 2. Full edit including email, password, role, department, salary
+    edit_res = client.put(f"/api/admin/users/{created_id}", headers=admin_headers, json={
+        "name": "Lifecycle Lead Updated",
+        "email": new_email,
+        "password": "NewPassword@456",
+        "role": "team_lead",
+        "department": "Executive",
+        "designation": "Team Lead",
+        "phone": "+91 90000 22222",
+        "shift": "evening",
+        "status": "active",
+        "employmentType": "Contract",
+        "basicSalary": 85000,
+    })
+    assert edit_res.status_code == 200
+    edited = edit_res.get_json()
+    assert edited["name"] == "Lifecycle Lead Updated"
+    assert edited["email"] == new_email
+    assert edited["role"] == "team_lead"
+    assert edited["employmentType"] == "Contract"
+    assert float(edited["basicSalary"]) == 85000.0
+
+    # Prior session token and old password must be invalidated
+    assert client.get("/api/auth/me", headers=emp_headers).status_code == 401
+    assert client.post("/api/auth/login", json={"email": orig_email, "password": "Password@123"}).status_code == 401
+    assert client.post("/api/auth/login", json={"email": new_email, "password": "Password@123"}).status_code == 401
+
+    # New credentials must log in cleanly
+    new_token, _ = login(client, new_email, "NewPassword@456")
+    new_headers = {"Authorization": f"Bearer {new_token}"}
+    assert client.get("/api/auth/me", headers=new_headers).status_code == 200
+
+    # 3. Details endpoint returns account, linked employee, and related record counts
+    details_res = client.get(f"/api/admin/users/{created_id}/details", headers=admin_headers)
+    assert details_res.status_code == 200
+    details = details_res.get_json()
+    assert details["account"]["email"] == new_email
+    assert details["employee"] is not None
+    assert details["employee"]["employmentType"] == "Contract"
+    assert details["relatedCounts"]["employees"] == 1
+    assert details["relatedCounts"]["sessions"] >= 1
+    assert details["relatedCounts"]["presenceLogs"] >= 1
+
+    # 4. Permanent delete removes all records and immediately invalidates credentials & active tokens
+    del_res = client.delete(f"/api/admin/users/{created_id}?hard=true", headers=admin_headers)
+    assert del_res.status_code == 200
+    assert client.get(f"/api/admin/users/{created_id}/details", headers=admin_headers).status_code == 404
+    assert client.get("/api/auth/me", headers=new_headers).status_code == 401
+    assert client.post("/api/auth/login", json={"email": new_email, "password": "NewPassword@456"}).status_code == 401
+    assert not any((e.get("email") or "").lower() in (orig_email, new_email) for e in (db.read("employees") or []))
+    assert not any(str(p.get("adminId")) == str(created_id) for p in (db.read("presence_logs") or []))
+
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])
