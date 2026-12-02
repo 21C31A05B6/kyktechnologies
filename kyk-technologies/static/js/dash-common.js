@@ -62,7 +62,7 @@ if (urlToken && storedToken && urlToken !== storedToken) {
     }
   }
 }
-if (gToken) {
+if (gToken && currentPage() !== LOGIN_PAGE) {
   try {
     localStorage.setItem(TOKEN_KEY, gToken);
     localStorage.setItem(LOGIN_USER_TOKEN_KEY, gToken);
@@ -286,8 +286,12 @@ on('loginBtn','click',async()=>{
     } else {
       localStorage.setItem(LOGIN_USER_TOKEN_KEY, gToken);
       localStorage.removeItem(TOKEN_KEY);
-      const redirectUrl = loginButton.dataset.redirect || '/user-dashboard.html';
-      location.replace(redirectUrl + (redirectUrl.indexOf('?') === -1 ? `?token=${encodeURIComponent(gToken)}` : `&token=${encodeURIComponent(gToken)}`));
+      localStorage.removeItem('kyk_admin_role_cache');
+      const redirectUrl = loginButton.dataset.redirect || '/index.html';
+      const targetUrl = (redirectUrl === '/index.html' || redirectUrl === '/')
+        ? '/index.html'
+        : (redirectUrl + (redirectUrl.indexOf('?') === -1 ? `?token=${encodeURIComponent(gToken)}` : `&token=${encodeURIComponent(gToken)}`));
+      location.replace(targetUrl);
     }
   } catch(e){ setFormMsg(msg,e.message,false); }
 });
@@ -1048,8 +1052,9 @@ function switchTab(tab){
 
 /* ────── auto-login on page load ────── */
 document.addEventListener('DOMContentLoaded',async()=>{
+  if(currentPage() === LOGIN_PAGE) return;
   if(!gToken){
-    if(currentPage()!==LOGIN_PAGE) goToLogin();
+    goToLogin();
     return;
   }
   // Instant nanosecond render from valid cached token payload to eliminate any UI flicker

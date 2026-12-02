@@ -1641,6 +1641,9 @@ def user_me():
         "name": user.get("name"),
         "email": user.get("email"),
         "role": user.get("role", "user"),
+        "phone": user.get("phone") or "",
+        "status": user.get("status") or "active",
+        "createdAt": user.get("createdAt") or "",
     }})
 
 
@@ -1666,6 +1669,10 @@ def user_dashboard():
             "name": user.get("name", ""),
             "email": user.get("email", ""),
             "role": user.get("role", "user"),
+            "phone": user.get("phone") or "",
+            "status": user.get("status") or "active",
+            "createdAt": user.get("createdAt") or "",
+            "lastLoginAt": user.get("lastLoginAt") or "",
         },
         "applicationCount": len(applications),
         "applications": applications,

@@ -381,5 +381,40 @@ def test_10_notifications_handles_null_fields_without_500(client):
     finally:
         db.remove("notifications", inserted["id"])
 
+
+def test_11_user_dashboard_details_and_login_index_redirect(client):
+    """Verify general user dashboard API fields, high-contrast user-dashboard CSS, and /index.html default login redirect."""
+    email = "normal.dashboard.user@kyktechnologies.com"
+    client.post("/api/auth/signup", json={
+        "name": "Normal Portal User",
+        "email": email,
+        "password": "User@12345",
+    })
+    u_login = client.post("/api/auth/user-login", json={
+        "email": email,
+        "password": "User@12345",
+    })
+    assert u_login.status_code == 200
+    token = u_login.get_json()["token"]
+
+    dash_res = client.get("/api/auth/user/dashboard", headers={"Authorization": f"Bearer {token}"})
+    assert dash_res.status_code == 200
+    payload = dash_res.get_json()
+    assert payload["user"]["name"] == "Normal Portal User"
+    assert payload["user"]["email"] == email
+    assert payload["user"]["role"] == "user"
+    assert payload["user"]["status"] == "active"
+
+    html_res = client.get("/user-dashboard.html")
+    assert html_res.status_code == 200
+    html = html_res.get_data(as_text=True)
+    assert ".detail-value { color:var(--ink)" in html
+    assert ".user-page { min-block-size:100vh; background:var(--bg-app); color:var(--ink); }" in html
+
+    js_res = client.get("/js/dash-common.js")
+    assert js_res.status_code == 200
+    assert "loginButton.dataset.redirect || '/index.html'" in js_res.get_data(as_text=True)
+
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])
