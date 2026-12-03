@@ -1,0 +1,13 @@
+kykinformatics.com, www.kykinformatics.com {
+    request_body {
+        max_size 25MB
+    }
+    reverse_proxy kyk-web:3000
+}
+
+:80 {
+    request_body {
+        max_size 25MB
+    }
+    reverse_proxy kyk-web:3000
+}
