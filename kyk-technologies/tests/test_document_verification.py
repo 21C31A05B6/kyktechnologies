@@ -199,3 +199,73 @@ def test_uploaded_document_view_and_revoked_session(client):
     file_after = client.get(file_url, headers=emp_headers)
     assert file_after.status_code == 401
     assert file_after.get_json().get("kicked") is True
+
+
+def test_cross_role_uploads_visible_to_admin_and_hr_and_db_blob_fallback(client):
+    """Verify documents uploaded by employee and other roles appear for Admin and HR Manager,
+    and remain downloadable from file_blobs even if local disk files are removed."""
+    import os
+    from app import UPLOAD_DIR
+
+    emp_token, _ = login(client, "employee@kyktechnologies.com", "Emp@12345")
+    emp_headers = {"Authorization": f"Bearer {emp_token}"}
+
+    admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    hr_token, _ = login(client, "hr@kyktechnologies.com", "Hr@12345")
+    hr_headers = {"Authorization": f"Bearer {hr_token}"}
+
+    rec_token, _ = login(client, "recruiter@kyktechnologies.com", "Rec@12345")
+    rec_headers = {"Authorization": f"Bearer {rec_token}"}
+
+    # Employee and Recruiter upload custom/standard documents
+    emp_bytes = b"%PDF-1.4 employee degree certificate"
+    emp_up = client.post(
+        "/api/documents/upload",
+        headers=emp_headers,
+        data={
+            "file": (io.BytesIO(emp_bytes), "degree.pdf"),
+            "docType": "Educational Certificates",
+            "title": "BTech Degree Certificate",
+            "category": "educational",
+        },
+        content_type="multipart/form-data",
+    )
+    assert emp_up.status_code == 201
+    emp_doc = emp_up.get_json()
+
+    rec_bytes = b"%PDF-1.4 recruiter id proof"
+    rec_up = client.post(
+        "/api/documents/upload",
+        headers=rec_headers,
+        data={
+            "file": (io.BytesIO(rec_bytes), "rec_id.pdf"),
+            "docType": "Employee ID Proof",
+            "title": "Recruiter National ID",
+            "category": "identity",
+        },
+        content_type="multipart/form-data",
+    )
+    assert rec_up.status_code == 201
+    rec_doc = rec_up.get_json()
+
+    # Both Admin and HR Manager must see both uploaded documents in /api/documents/all
+    for reviewer_headers in (admin_headers, hr_headers):
+        res = client.get("/api/documents/all", headers=reviewer_headers)
+        assert res.status_code == 200
+        ids = {d["id"] for d in res.get_json()}
+        assert emp_doc["id"] in ids
+        assert rec_doc["id"] in ids
+
+    # Simulate ephemeral container restart deleting the local file on disk
+    stored_filename = emp_doc["fileUrl"].split("/")[-1]
+    disk_file = os.path.join(UPLOAD_DIR, stored_filename)
+    if os.path.exists(disk_file):
+        os.remove(disk_file)
+
+    # Admin and HR Manager can still view/download the file via DB file_blobs fallback
+    for reviewer_headers in (admin_headers, hr_headers):
+        file_res = client.get(emp_doc["fileUrl"], headers=reviewer_headers)
+        assert file_res.status_code == 200
+        assert file_res.data == emp_bytes

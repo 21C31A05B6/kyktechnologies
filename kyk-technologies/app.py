@@ -26,6 +26,7 @@ RBAC   Role-based access: super_admin / hr_manager / recruiter / team_lead /
        New /api/admin/users endpoints for full user management.
 """
 
+import base64
 import csv
 import gzip
 import html
@@ -45,7 +46,7 @@ import logging
 
 logger = logging.getLogger("kyk")
 
-from flask import Flask, jsonify, request, send_from_directory, abort
+from flask import Flask, Response, jsonify, request, send_from_directory, abort
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import secure_filename
 from flask_socketio import SocketIO
@@ -91,6 +92,10 @@ else:
         "http://127.0.0.1:5000",
         "https://kyktechnologies.com",
         "https://www.kyktechnologies.com",
+        "https://kykinformatics.com",
+        "https://www.kykinformatics.com",
+        "http://189.72.191.239",
+        "https://189.72.191.239",
     ]
     if os.environ.get("RENDER_EXTERNAL_URL"):
         ALLOWED_ORIGINS.append(os.environ["RENDER_EXTERNAL_URL"].rstrip("/"))
@@ -106,6 +111,8 @@ def _is_origin_allowed(origin):
     if re.match(r"^https?://([a-zA-Z0-9-]+\.)*onrender\.com$", origin):
         return True
     if re.match(r"^https?://([a-zA-Z0-9-]+\.)*kyktechnologies\.com$", origin):
+        return True
+    if re.match(r"^https?://([a-zA-Z0-9-]+\.)*kykinformatics\.com$", origin):
         return True
     return False
 
@@ -1973,12 +1980,29 @@ def clear_audit_log():
 @admin_required
 def admin_download(filename):
     safe = secure_filename(filename)
-    if not os.path.exists(os.path.join(UPLOAD_DIR, safe)):
-        return error("File not found.", 404)
-    # Keep resume access authenticated while allowing admins to preview files
-    # in the browser or explicitly download them from the applications table.
     as_attachment = request.args.get("download", "") == "1"
-    return send_from_directory(UPLOAD_DIR, safe, as_attachment=as_attachment)
+    disk_path = os.path.join(UPLOAD_DIR, safe)
+    if os.path.exists(disk_path):
+        return send_from_directory(UPLOAD_DIR, safe, as_attachment=as_attachment)
+    # Fallback to database file_blobs if disk storage was cleared by a container restart
+    if hasattr(db, "invalidate_cache"):
+        db.invalidate_cache("file_blobs")
+    blob_rec = next((b for b in (db.read("file_blobs") or []) if b.get("filename") == safe), None)
+    if blob_rec and blob_rec.get("dataB64"):
+        try:
+            raw_bytes = base64.b64decode(blob_rec["dataB64"])
+            try:
+                with open(disk_path, "wb") as fh:
+                    fh.write(raw_bytes)
+            except Exception:
+                pass
+            resp = Response(raw_bytes, mimetype=blob_rec.get("mimetype") or "application/octet-stream")
+            if as_attachment:
+                resp.headers["Content-Disposition"] = f'attachment; filename="{safe}"'
+            return resp
+        except Exception:
+            pass
+    return error("File not found.", 404)
 
 
 # ─────────────────────────────────────────── attendance (check-in / check-out)

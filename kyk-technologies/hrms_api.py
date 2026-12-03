@@ -15,6 +15,7 @@ Module 11: Employee Lifecycle and Offboarding (Resignation, exit checklist, fina
 Module 12: Administration and Audit (Company, branches, departments, designations, shifts, backup)
 """
 
+import base64
 import csv
 import io
 import json
@@ -47,10 +48,16 @@ def register_hrms_routes(app, deps):
     })
 
     def _norm_role(role):
-        if role == "admin": return "super_admin"
-        if role == "hr": return "hr_manager"
-        if role == "manager": return "team_lead"
-        return role
+        r = str(role or "").strip().lower()
+        if r == "admin": return "super_admin"
+        if r == "hr": return "hr_manager"
+        if r == "manager": return "team_lead"
+        return r
+
+    def _read_fresh_documents():
+        if hasattr(db, "invalidate_cache"):
+            db.invalidate_cache("documents")
+        return db.read("documents") or []
 
     def role_required(*allowed_roles):
         """Restrict to accounts with HRMS portal access:
@@ -1549,9 +1556,9 @@ def register_hrms_routes(app, deps):
     @app.get("/api/documents/all")
     @admin_required
     def list_documents():
-        role = request.admin.get("role", "employee")
+        role = str(request.admin.get("role") or "employee").strip().lower()
         norm = _norm_role(role)
-        is_reviewer = norm in {"super_admin", "hr_manager", "team_lead"} or role in {"super_admin", "admin", "hr_manager", "hr", "team_lead", "manager"}
+        is_reviewer = bool(request.admin.get("isSuperAdmin")) or norm in {"super_admin", "hr_manager", "team_lead"}
 
         category = request.args.get("category", "").strip().lower()
         status_filter = request.args.get("status", "").strip().lower()
@@ -1559,7 +1566,7 @@ def register_hrms_routes(app, deps):
         emp_id = request.args.get("employeeId")
         q = request.args.get("q", "").strip().lower()
 
-        docs = db.read("documents") or []
+        docs = _read_fresh_documents()
         today = date.today()
         for d in docs:
             exp_str = d.get("expiryDate")
@@ -1577,51 +1584,53 @@ def register_hrms_routes(app, deps):
                 d["expiringSoon"] = False
 
         if not is_reviewer:
-            # Employee sees only their own documents plus company policies
+            # Employee / non-reviewer sees only their own documents plus company policies
             my_id = request.admin["id"]
-            my_email = (request.admin.get("email") or "").lower()
+            my_email = (request.admin.get("email") or "").strip().lower()
             docs = [
                 d for d in docs
                 if d.get("employeeId") == my_id
                 or str(d.get("employeeId")) == str(my_id)
-                or (d.get("employeeEmail") and d.get("employeeEmail", "").lower() == my_email)
+                or (d.get("employeeEmail") and str(d.get("employeeEmail")).strip().lower() == my_email)
                 or d.get("isCompanyPolicy", False)
             ]
             return jsonify(docs)
 
-        # Reviewer mode (Manager & Admin):
+        # Reviewer mode (Admin, HR Manager, Team Lead):
         if category:
-            docs = [d for d in docs if (d.get("category") or "").lower() == category]
+            docs = [d for d in docs if (d.get("category") or "").strip().lower() == category]
         if status_filter and status_filter != "all":
-            docs = [d for d in docs if (d.get("status") or "pending").lower() == status_filter]
+            docs = [d for d in docs if (d.get("status") or "pending").strip().lower() == status_filter]
         if doc_type:
-            docs = [d for d in docs if (d.get("docType") or "").lower() == doc_type]
+            docs = [d for d in docs if (d.get("docType") or "").strip().lower() == doc_type]
         if emp_id:
             docs = [d for d in docs if str(d.get("employeeId")) == str(emp_id)]
         if q:
             docs = [
                 d for d in docs
-                if q in (d.get("employeeName") or "").lower()
-                or q in (d.get("title") or "").lower()
-                or q in (d.get("docType") or "").lower()
-                or q in (d.get("fileName") or "").lower()
+                if q in str(d.get("employeeName") or "").lower()
+                or q in str(d.get("employeeEmail") or "").lower()
+                or q in str(d.get("title") or "").lower()
+                or q in str(d.get("docType") or "").lower()
+                or q in str(d.get("fileName") or "").lower()
             ]
 
-        # Prioritize pending review items at the top
+        # Prioritize newest uploads at top within each status tier (pending -> rejected -> approved)
         status_rank = {"pending": 0, "rejected": 1, "approved": 2}
-        docs.sort(key=lambda d: (status_rank.get(d.get("status", "pending"), 3), d.get("uploadedAt") or d.get("createdAt") or ""), reverse=False)
+        docs.sort(key=lambda d: str(d.get("uploadedAt") or d.get("createdAt") or ""), reverse=True)
+        docs.sort(key=lambda d: status_rank.get(str(d.get("status") or "pending").strip().lower(), 3))
         return jsonify(docs)
 
     @app.get("/api/documents/my")
     @admin_required
     def list_my_documents():
         my_id = request.admin["id"]
-        my_email = (request.admin.get("email") or "").lower()
-        all_docs = db.read("documents") or []
+        my_email = (request.admin.get("email") or "").strip().lower()
+        all_docs = _read_fresh_documents()
         my_docs = [
             d for d in all_docs
             if (d.get("employeeId") == my_id or str(d.get("employeeId")) == str(my_id)
-                or (d.get("employeeEmail") and d.get("employeeEmail", "").lower() == my_email))
+                or (d.get("employeeEmail") and str(d.get("employeeEmail")).strip().lower() == my_email))
             and not d.get("isCompanyPolicy", False)
         ]
 
@@ -1695,6 +1704,9 @@ def register_hrms_routes(app, deps):
         category = clean(form.get("category") or "identity", 50)
         expiry_date = clean(form.get("expiryDate") or "", 20) or None
         notes = clean(form.get("notes") or "", 300)
+        role_norm = _norm_role(admin.get("role"))
+        is_reviewer = bool(admin.get("isSuperAdmin")) or role_norm in {"super_admin", "hr_manager", "team_lead"}
+        is_policy = is_reviewer and str(form.get("isCompanyPolicy") or "").strip().lower() in {"1", "true", "yes"}
 
         file = request.files.get("file")
         file_url = None
@@ -1705,15 +1717,25 @@ def register_hrms_routes(app, deps):
             ext = os.path.splitext(file.filename)[1].lower()
             if ext not in ALLOWED_DOC_EXT:
                 return error(f"Invalid file type '{ext}'. Allowed formats: PDF, DOC, DOCX, JPG, PNG, WEBP.", 400)
+            raw_bytes = file.read()
+            file_bytes = len(raw_bytes)
+            if file_bytes > 10 * 1024 * 1024:
+                return error("File size exceeds 10MB limit.", 400)
             original_name = os.path.basename(file.filename)
             stored_name = f"doc_{admin['id']}_{secrets.token_hex(6)}{ext}"
             dest_path = os.path.join(UPLOAD_DIR, stored_name)
-            file.save(dest_path)
-            file_bytes = os.path.getsize(dest_path)
-            if file_bytes > 10 * 1024 * 1024:
-                try: os.remove(dest_path)
-                except Exception: pass
-                return error("File size exceeds 10MB limit.", 400)
+            with open(dest_path, "wb") as fh:
+                fh.write(raw_bytes)
+            try:
+                db.insert("file_blobs", {
+                    "filename": stored_name,
+                    "mimetype": file.mimetype or "application/octet-stream",
+                    "dataB64": base64.b64encode(raw_bytes).decode("ascii"),
+                    "ownerId": admin["id"],
+                    "createdAt": _now_iso(),
+                })
+            except Exception:
+                pass
             file_url = f"/api/admin/files/{stored_name}"
             file_size_str = f"{file_bytes / (1024*1024):.1f} MB" if file_bytes >= 1024*1024 else f"{max(1, int(file_bytes / 1024))} KB"
         else:
@@ -1727,16 +1749,21 @@ def register_hrms_routes(app, deps):
             target_doc = db.find("documents", int(doc_id))
             if not target_doc:
                 return error("Document not found for re-upload.", 404)
-        else:
-            # Check if user has an existing document of this type that was rejected
+        elif not is_policy:
+            # Match prior upload of the same standard type (for custom/other types, match by exact title too)
+            my_email_l = (admin.get("email") or "").strip().lower()
+            is_custom_other = doc_type.lower() in {"other / additional document", "employee document"}
             existing_user_docs = [
-                d for d in (db.read("documents") or [])
-                if (d.get("employeeId") == admin["id"] or (d.get("employeeEmail") and d.get("employeeEmail", "").lower() == admin.get("email", "").lower()))
-                and (d.get("docType") == doc_type or d.get("title") == doc_type)
+                d for d in _read_fresh_documents()
+                if (d.get("employeeId") == admin["id"] or str(d.get("employeeId")) == str(admin["id"]) or (d.get("employeeEmail") and str(d.get("employeeEmail")).strip().lower() == my_email_l))
                 and not d.get("isCompanyPolicy", False)
+                and (
+                    (d.get("docType") == doc_type and (not is_custom_other or (d.get("title") or "").strip().lower() == (title or "").strip().lower()))
+                    or (not is_custom_other and d.get("title") == doc_type)
+                )
             ]
             if existing_user_docs:
-                target_doc = sorted(existing_user_docs, key=lambda x: x.get("createdAt", ""), reverse=True)[0]
+                target_doc = sorted(existing_user_docs, key=lambda x: str(x.get("createdAt") or ""), reverse=True)[0]
 
         is_reupload = target_doc is not None
         if target_doc:
@@ -1774,24 +1801,24 @@ def register_hrms_routes(app, deps):
             res_doc = db.find("documents", target_doc["id"])
         else:
             new_doc = {
-                "employeeId": admin["id"],
+                "employeeId": None if is_policy else admin["id"],
                 "employeeName": clean(admin.get("name", "Staff"), 150),
                 "employeeEmail": clean(admin.get("email", ""), 255).lower(),
                 "employeeRole": clean(admin.get("role", "employee"), 50),
                 "docType": doc_type,
                 "title": title or doc_type,
-                "category": category,
+                "category": "policy" if is_policy else category,
                 "fileUrl": file_url,
                 "fileName": original_name or (doc_type + ".pdf"),
                 "fileSize": file_size_str,
                 "expiryDate": expiry_date,
-                "status": "pending",             # Initial status: pending manager review
-                "verified": False,
+                "status": "approved" if is_policy else "pending",
+                "verified": bool(is_policy),
                 "rejectionReason": None,
-                "reviewedBy": None,
-                "reviewedById": None,
-                "reviewedRole": None,
-                "reviewedAt": None,
+                "reviewedBy": admin.get("name") if is_policy else None,
+                "reviewedById": admin.get("id") if is_policy else None,
+                "reviewedRole": admin.get("role") if is_policy else None,
+                "reviewedAt": _now_iso() if is_policy else None,
                 "version": 1,
                 "notes": notes,
                 "history": [{
@@ -1799,7 +1826,7 @@ def register_hrms_routes(app, deps):
                     "by": admin.get("name"),
                     "at": _now_iso(),
                 }],
-                "isCompanyPolicy": False,
+                "isCompanyPolicy": bool(is_policy),
                 "isConfidential": False,
                 "acknowledgedBy": [],
                 "createdAt": _now_iso(),
@@ -1808,15 +1835,20 @@ def register_hrms_routes(app, deps):
             }
             res_doc = db.insert("documents", new_doc)
 
+        if hasattr(db, "invalidate_cache"):
+            db.invalidate_cache("documents")
+
         # Notify HR & Managers for verification
-        db.insert("notifications", {
-            "role": "hr_manager",
-            "title": f"Document {'Re-uploaded' if is_reupload else 'Submitted'} for Verification",
-            "message": f"{admin.get('name')} ({admin.get('role', 'employee')}) submitted '{doc_type}' for review.",
-            "category": "document",
-            "read": False,
-            "createdAt": _now_iso(),
-        })
+        if not is_policy:
+            for notify_role in ("hr_manager", "super_admin"):
+                db.insert("notifications", {
+                    "role": notify_role,
+                    "title": f"Document {'Re-uploaded' if is_reupload else 'Submitted'} for Verification",
+                    "message": f"{admin.get('name')} ({admin.get('role', 'employee')}) submitted '{doc_type}' for review.",
+                    "category": "document",
+                    "read": False,
+                    "createdAt": _now_iso(),
+                })
 
         audit(admin, "document_uploaded", f"{doc_type} (version {res_doc.get('version', 1)})")
         return jsonify(res_doc), 201
@@ -1892,6 +1924,8 @@ def register_hrms_routes(app, deps):
             "history": history,
             "updatedAt": _now_iso(),
         })
+        if hasattr(db, "invalidate_cache"):
+            db.invalidate_cache("documents")
         # Send instant notification to the employee
         if d.get("employeeId"):
             db.insert("notifications", {
@@ -1934,6 +1968,8 @@ def register_hrms_routes(app, deps):
             "history": history,
             "updatedAt": _now_iso(),
         })
+        if hasattr(db, "invalidate_cache"):
+            db.invalidate_cache("documents")
         # Notify the employee with the exact reason so they can re-upload
         if d.get("employeeId"):
             db.insert("notifications", {
@@ -1955,13 +1991,15 @@ def register_hrms_routes(app, deps):
         if not d:
             return error("Document not found.", 404)
         db.remove("documents", doc_id)
+        if hasattr(db, "invalidate_cache"):
+            db.invalidate_cache("documents")
         audit(request.admin, "document_deleted", d.get("title", ""))
         return jsonify({"message": "Document deleted."})
 
     @app.get("/api/documents/policies")
     @admin_required
     def list_policies():
-        policies = [d for d in (db.read("documents") or []) if d.get("isCompanyPolicy", False) or d.get("category") == "policy"]
+        policies = [d for d in _read_fresh_documents() if d.get("isCompanyPolicy", False) or d.get("category") == "policy"]
         my_id = request.admin["id"]
         for p in policies:
             is_ack = my_id in (p.get("acknowledgedBy") or [])
@@ -1988,7 +2026,7 @@ def register_hrms_routes(app, deps):
     @app.get("/api/documents/expiring")
     @role_required("hr_manager")
     def list_expiring_documents():
-        docs = db.read("documents") or []
+        docs = _read_fresh_documents()
         today = date.today()
         threshold = today + timedelta(days=45)
         expiring = []

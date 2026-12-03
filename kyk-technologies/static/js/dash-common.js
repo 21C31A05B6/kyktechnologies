@@ -445,6 +445,8 @@ const WORK_DASHBOARD_TABS = new Set([
   'admin_users',
   'my_profile',
   'settings',
+  'my_documents',
+  'documents',
   'communication',
   'presence'
 ]);
@@ -751,8 +753,8 @@ function ensureRolePanels(tabs){
       <div class="stat-cards" id="docsReviewStats" style="margin-bottom:20px;"></div>
       <div class="filter-bar" style="margin-bottom:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
         <select id="docStatusFilter">
-          <option value="">All Verification Statuses</option>
-          <option value="pending" selected>⏳ Pending Review Only</option>
+          <option value="" selected>All Verification Statuses</option>
+          <option value="pending">⏳ Pending Review Only</option>
           <option value="approved">✓ Approved / Verified</option>
           <option value="rejected">✗ Rejected</option>
         </select>
@@ -3699,8 +3701,9 @@ async function loadDocuments(){
     if(catVal) query.set('category', catVal);
     if(qVal) query.set('q', qVal);
 
-    const docs = await api('/documents/all?' + query.toString());
-    const allDocs = await api('/documents/all');
+    const qs = query.toString();
+    const docs = await api('/documents/all' + (qs ? '?' + qs : ''));
+    const allDocs = qs ? await api('/documents/all') : docs;
 
     // Update stats cards
     const statsBox = $('docsReviewStats');
@@ -3783,7 +3786,7 @@ async function loadDocuments(){
         tr.innerHTML = `
           <td>
             <b>${esc(d.employeeName||'Staff')}</b><br/>
-            <small style="color:var(--steel-light);">${esc(d.employeeRole||'Employee')}</small>
+            <small style="color:var(--steel-light);">${esc((d.employeeRole||'Employee').replace(/_/g,' '))}${d.employeeEmail ? ' · ' + esc(d.employeeEmail) : ''}</small>
           </td>
           <td>
             <b>${esc(d.docType||d.title)}</b><br/>
@@ -3808,7 +3811,11 @@ async function loadDocuments(){
     on('docStatusFilter', 'change', loadDocuments);
     on('applyDocsFilterBtn', 'click', loadDocuments);
     on('refreshDocsBtn', 'click', loadDocuments);
-  }catch(e){console.warn(e);}
+  }catch(e){
+    console.warn(e);
+    const tbody = $('docsBody');
+    if(tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:24px;color:#e25c5c;">Failed to load documents: ${esc(e.message || 'Unknown error')}</td></tr>`;
+  }
 }
 
 async function approveDocument(docId){
@@ -4109,7 +4116,9 @@ function openDocUploadModal(prefillType='', docId=null, previousReason='', isCor
     `<option value="${esc(t)}" ${t.toLowerCase() === (prefillType||'').toLowerCase() ? 'selected' : ''}>${esc(t)}</option>`
   ).join('');
 
-  const modalTitle = docId ? `Re-upload Document — ${esc(prefillType||'Update')}` : (prefillType ? `Upload ${esc(prefillType)}` : 'Upload Verification Document');
+  const modalTitle = docId
+    ? `Re-upload Document — ${esc(prefillType||'Update')}`
+    : (isCorporate ? 'Upload Corporate Policy / Record' : (prefillType ? `Upload ${esc(prefillType)}` : 'Upload Verification Document'));
 
   const rejectionNotice = previousReason ? `
     <div style="background:rgba(226,92,92,0.12);border-left:4px solid #e25c5c;padding:12px;border-radius:6px;margin-bottom:14px;">
@@ -4139,7 +4148,7 @@ function openDocUploadModal(prefillType='', docId=null, previousReason='', isCor
       <div class="field">
         <label>Category</label>
         <select id="uploadDocCategory">
-          <option value="identity">Identity &amp; Address Proof</option>
+          <option value="identity" ${isCorporate ? '' : 'selected'}>Identity &amp; Address Proof</option>
           <option value="career">Career / Resume</option>
           <option value="joining">Joining &amp; Offer Letters</option>
           <option value="contract">Employment Agreement</option>
@@ -4147,7 +4156,7 @@ function openDocUploadModal(prefillType='', docId=null, previousReason='', isCor
           <option value="experience">Experience &amp; Relieving</option>
           <option value="financial">Salary &amp; Bank Details</option>
           <option value="lifecycle">Exit / Resignation</option>
-          <option value="policy">Corporate Policy</option>
+          <option value="policy" ${isCorporate ? 'selected' : ''}>Corporate Policy</option>
         </select>
       </div>
 
@@ -4206,9 +4215,10 @@ function openDocUploadModal(prefillType='', docId=null, previousReason='', isCor
     formData.append('file', fileInput.files[0]);
     formData.append('docType', $('uploadDocType').value);
     formData.append('title', $('uploadDocTitle').value || $('uploadDocType').value);
-    formData.append('category', $('uploadDocCategory').value);
+    formData.append('category', isCorporate ? ($('uploadDocCategory').value || 'policy') : $('uploadDocCategory').value);
     formData.append('expiryDate', $('uploadDocExpiry').value || '');
     formData.append('notes', $('uploadDocNotes').value || '');
+    if(isCorporate) formData.append('isCompanyPolicy', 'true');
     if(docId) formData.append('docId', docId);
 
     btn.disabled = true;

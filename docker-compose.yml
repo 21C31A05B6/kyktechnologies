@@ -1,0 +1,20 @@
+services:
+  kyk-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kyktechnologies
+    restart: unless-stopped
+    env_file:
+      - path: ./kyk-technologies/.env
+        required: false
+    environment:
+      PORT: "3000"
+      COMPANY_TIMEZONE: "Asia/Kolkata"
+    ports:
+      - "3000:3000"
+    volumes:
+      - kyk_uploads:/app/uploads
+
+volumes:
+  kyk_uploads:
