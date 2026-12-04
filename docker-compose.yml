@@ -1,10 +1,30 @@
 services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: kyktechnologies-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kykadmin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kyk_change_this_password}
+      POSTGRES_DB: ${POSTGRES_DB:-kykdb}
+    volumes:
+      - kyk_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kykadmin} -d ${POSTGRES_DB:-kykdb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   kyk-web:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: kyktechnologies-web
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     env_file:
       - path: ./kyk-technologies/.env
         required: false
@@ -37,6 +57,7 @@ services:
       - caddy_config:/config
 
 volumes:
+  kyk_pgdata:
   kyk_uploads:
   caddy_data:
   caddy_config:
