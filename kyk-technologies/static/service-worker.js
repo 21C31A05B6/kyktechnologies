@@ -1,4 +1,4 @@
-const CACHE_NAME = "kyk-shell-v44-stable";
+const CACHE_NAME = "kyk-shell-v45-stable";
 const APP_SHELL = [
   "/",
   "/index.html",
