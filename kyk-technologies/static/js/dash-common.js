@@ -704,7 +704,7 @@ function ensureRolePanels(tabs){
         <div class="payslip-studio">
           <form id="payslipGeneratorForm">
             <input type="hidden" id="psEditSlipId" value="" />
-            <div style="display:grid;grid-template-columns:1.4fr 1fr 0.7fr;gap:10px;">
+            <div class="payslip-top-controls">
               <div class="field">
                 <label>Select Employee / Staff *</label>
                 <select id="psStaffSelect" required>
@@ -730,15 +730,15 @@ function ensureRolePanels(tabs){
               <div class="matter-item"><small>Department / Role</small><b id="psMatterDept">—</b></div>
             </div>
 
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:10px;">
-              <div>
-                <h5 style="margin:0 0 8px;color:#93c5fd;font-size:0.82rem;text-transform:uppercase;letter-spacing:.04em;">Earnings (₹)</h5>
+            <div class="payslip-entry-grid">
+              <div class="payslip-entry-col earnings">
+                <h5 style="margin:0 0 10px;color:#93c5fd;font-size:0.84rem;text-transform:uppercase;letter-spacing:.04em;">Earnings (₹)</h5>
                 <div class="field"><label>Basic pay</label><input type="number" id="psBasic" min="0" step="1" value="0" /></div>
                 <div class="field"><label>House rent allowance</label><input type="number" id="psHra" min="0" step="1" value="0" /></div>
                 <div class="field"><label>Special allowance</label><input type="number" id="psAllowances" min="0" step="1" value="0" /></div>
               </div>
-              <div>
-                <h5 style="margin:0 0 8px;color:#fca5a5;font-size:0.82rem;text-transform:uppercase;letter-spacing:.04em;">Deductions (₹)</h5>
+              <div class="payslip-entry-col deductions">
+                <h5 style="margin:0 0 10px;color:#fca5a5;font-size:0.84rem;text-transform:uppercase;letter-spacing:.04em;">Deductions (₹)</h5>
                 <div class="field"><label>Employee PF</label><input type="number" id="psPf" min="0" step="1" value="0" /></div>
                 <div class="field"><label>Professional tax</label><input type="number" id="psProfTax" min="0" step="1" value="0" /></div>
                 <div class="field"><label>Salary advance recovery</label><input type="number" id="psAdvance" min="0" step="1" value="0" /></div>
@@ -3419,6 +3419,12 @@ function renderPayslipCard(slip = {}, comp = {}, opts = {}){
 
       <div class="payslip-table-wrap">
         <table class="payslip-breakdown">
+          <colgroup>
+            <col style="width:34%;" />
+            <col style="width:16%;" />
+            <col style="width:34%;" />
+            <col style="width:16%;" />
+          </colgroup>
           <thead>
             <tr>
               <th>Earnings</th>
