@@ -270,32 +270,220 @@ tr:hover td{background:rgba(255,255,255,.025);}
   background:rgba(255,255,255,.06);color:var(--ink);text-align:center;
 }
 
-/* ── Printable Payslip Sheet ── */
+/* ── Printable Reference Payslip Card & Generator Studio ── */
+.payslip-studio{
+  display:grid;
+  grid-template-columns:minmax(320px,1fr) minmax(360px,1.15fr);
+  gap:20px;
+  align-items:start;
+  margin-bottom:24px;
+}
+@media (max-width:1100px){
+  .payslip-studio{grid-template-columns:1fr;}
+}
+.payslip-staff-matter{
+  background:rgba(15,23,42,0.55);
+  border:1px solid rgba(99,102,241,0.35);
+  border-radius:10px;
+  padding:12px 14px;
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:10px 14px;
+  margin:12px 0;
+}
+@media (max-width:640px){
+  .payslip-staff-matter{grid-template-columns:repeat(2,minmax(0,1fr));}
+}
+.payslip-staff-matter .matter-item small{
+  display:block;font-size:.7rem;color:var(--steel-light);text-transform:uppercase;letter-spacing:.03em;
+}
+.payslip-staff-matter .matter-item b{
+  display:block;font-size:.86rem;color:#fff;margin-top:2px;word-break:break-word;
+}
+.payslip-totals-strip{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:10px;
+  margin:12px 0;
+}
+.payslip-total-box{
+  background:rgba(255,255,255,0.03);
+  border:1px solid var(--glass-border);
+  border-radius:10px;
+  padding:10px 12px;
+}
+.payslip-total-box small{display:block;font-size:.72rem;color:var(--steel-light);}
+.payslip-total-box b{display:block;font-size:1.05rem;margin-top:3px;font-variant-numeric:tabular-nums;}
+.payslip-total-box.net{
+  background:rgba(9,28,224,0.18);
+  border-color:rgba(99,102,241,0.55);
+}
+
 .payslip-sheet{
-  background:#fff;color:#1e293b;padding:32px;border-radius:12px;
-  box-shadow:0 12px 32px rgba(0,0,0,.2);max-width:760px;margin:0 auto;
+  background:#ffffff;
+  color:#0f172a;
+  border:1px solid #d5dbe7;
+  border-radius:14px;
+  overflow:hidden;
+  box-shadow:0 14px 34px rgba(2,18,84,0.14);
+  max-width:780px;
+  margin:0 auto;
+  font-family:'Inter',system-ui,-apple-system,sans-serif;
+  -webkit-print-color-adjust:exact;
+  print-color-adjust:exact;
 }
-.payslip-sheet h2{color:#0f172a;font-size:1.4rem;margin:0;}
-.payslip-sheet p{color:#64748b;margin:2px 0 0;}
-.payslip-sheet table{width:100%;border-collapse:collapse;margin:16px 0;color:#1e293b;}
-.payslip-sheet th{background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;padding:8px 12px;}
-.payslip-sheet td{border:1px solid #cbd5e1;padding:8px 12px;}
+.payslip-banner{
+  background:#021254;
+  color:#ffffff;
+  padding:20px 24px;
+  display:flex;
+  justify-content:space-between;
+  align-items:flex-start;
+  gap:16px;
+}
+.payslip-banner-left h2{
+  color:#ffffff;
+  font-size:1.25rem;
+  font-weight:700;
+  margin:0;
+  line-height:1.25;
+}
+.payslip-banner-left p{
+  color:#cbd5e1;
+  font-size:.84rem;
+  margin:4px 0 0;
+}
+.payslip-banner-right{
+  text-align:right;
+  font-size:.85rem;
+  font-weight:700;
+  letter-spacing:.06em;
+  color:#ffffff;
+  text-transform:uppercase;
+  white-space:nowrap;
+  padding-top:2px;
+}
 .payslip-meta-grid{
-  display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0;
-  padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:.82rem;
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:14px 20px;
+  padding:18px 24px;
+  background:#ffffff;
+  border-bottom:1px solid #e2e8f0;
 }
-.payslip-net{
-  background:#eff6ff;border:1.5px solid #bfdbfe;border-radius:8px;
-  padding:14px;margin-top:16px;display:flex;justify-content:space-between;align-items:center;
+@media (max-width:600px){
+  .payslip-meta-grid{grid-template-columns:repeat(2,minmax(0,1fr));padding:14px 16px;}
+  .payslip-banner{flex-direction:column;padding:16px;}
+  .payslip-banner-right{text-align:left;}
 }
-.payslip-net b{font-size:1.3rem;color:#1d4ed8;}
+.payslip-meta-item small{
+  display:block;
+  font-size:.76rem;
+  color:#64748b;
+  font-weight:500;
+  margin-bottom:3px;
+}
+.payslip-meta-item b{
+  display:block;
+  font-size:.94rem;
+  color:#0f172a;
+  font-weight:700;
+  word-break:break-word;
+}
+.payslip-table-wrap{
+  padding:6px 24px 10px;
+  background:#ffffff;
+  overflow-x:auto;
+}
+.payslip-sheet table.payslip-breakdown{
+  width:100%;
+  border-collapse:collapse;
+  margin:0;
+  color:#0f172a;
+  font-size:.9rem;
+}
+.payslip-sheet table.payslip-breakdown th{
+  background:#ffffff;
+  color:#1123c9;
+  font-weight:700;
+  font-size:.86rem;
+  border:none;
+  border-bottom:1.5px solid #e2e8f0;
+  padding:12px 10px 10px;
+  text-align:left;
+}
+.payslip-sheet table.payslip-breakdown th.amt,
+.payslip-sheet table.payslip-breakdown td.amt{
+  text-align:right;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+.payslip-sheet table.payslip-breakdown th.sep-col,
+.payslip-sheet table.payslip-breakdown td.sep-col{
+  border-left:1px solid #e2e8f0;
+  padding-left:16px;
+}
+.payslip-sheet table.payslip-breakdown td{
+  background:#ffffff;
+  color:#1e293b;
+  border:none;
+  border-bottom:1px solid #f1f5f9;
+  padding:10px;
+}
+.payslip-sheet table.payslip-breakdown tr.summary-row td{
+  border-top:1.5px solid #cbd5e1;
+  border-bottom:none;
+  font-weight:700;
+  color:#0f172a;
+  padding:12px 10px 10px;
+}
+.payslip-net-bar{
+  background:#091ce0;
+  color:#ffffff;
+  padding:16px 24px;
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:16px;
+  flex-wrap:wrap;
+}
+.payslip-net-bar .net-label{
+  font-size:1.05rem;
+  font-weight:700;
+  letter-spacing:.01em;
+}
+.payslip-net-bar .net-calc{
+  display:flex;
+  align-items:baseline;
+  gap:8px;
+  font-variant-numeric:tabular-nums;
+  flex-wrap:wrap;
+}
+.payslip-net-bar .net-formula{
+  font-size:.88rem;
+  color:rgba(255,255,255,0.88);
+  font-weight:400;
+}
+.payslip-net-bar .net-value{
+  font-size:1.38rem;
+  font-weight:700;
+  color:#ffffff;
+}
+.payslip-actions-bar{
+  display:flex;
+  justify-content:flex-end;
+  gap:10px;
+  padding:14px 20px;
+  background:#f8fafc;
+  border-top:1px solid #e2e8f0;
+}
 
 @media print{
   body *{visibility:hidden;}
-  .payslip-sheet, .payslip-sheet *{visibility:visible;}
-  .payslip-sheet{position:absolute;left:0;top:0;width:100%;box-shadow:none;padding:12px;}
+  .payslip-print-target, .payslip-print-target *{visibility:visible;}
+  .payslip-print-target{position:absolute;left:0;top:0;width:100%;max-width:none;box-shadow:none;margin:0;}
   .modal-overlay, .modal-box{background:none;border:none;box-shadow:none;padding:0;}
-  .modal-close, .print-btn{display:none;}
+  .modal-close, .print-btn, .payslip-actions-bar{display:none !important;}
 }
 
 /* ── Progress Bar ── */

@@ -16,6 +16,7 @@ Module 12: Administration and Audit (Company, branches, departments, designation
 """
 
 import base64
+import calendar
 import csv
 import io
 import json
@@ -922,6 +923,412 @@ def register_hrms_routes(app, deps):
     # Module 5: Payroll & Payslips (Structures, Monthly Runs, Clean Slip Generator)
     # ─────────────────────────────────────────────────────────────────────────
 
+    def _safe_int(val, default=0):
+        try:
+            if val is None or val == "":
+                return int(default)
+            return max(0, int(round(float(val))))
+        except (TypeError, ValueError):
+            return int(default)
+
+    def _month_calendar_info(month_year, lop_days=0, paid_days=None):
+        """Return (total_days, lop_days, paid_days, pay_period_label) for YYYY-MM."""
+        try:
+            parts = str(month_year or "").split("-")
+            yr = int(parts[0])
+            mo = int(parts[1])
+            _, total_days = calendar.monthrange(yr, mo)
+            month_name = calendar.month_name[mo]
+        except Exception:
+            total_days = 30
+            month_name = str(month_year or "")
+            yr = ""
+        lop = max(0, min(total_days, _safe_int(lop_days, 0)))
+        if paid_days is not None and paid_days != "":
+            paid = max(0, min(total_days, _safe_int(paid_days, total_days - lop)))
+        else:
+            paid = max(0, total_days - lop)
+        pay_period = f"1\u2013{total_days} {month_name} {yr}".strip()
+        return total_days, lop, paid, pay_period
+
+    def _get_company_payslip_meta():
+        company = (db.read("companies") or [{}])[0] or {}
+        branches = db.read("branches") or []
+        hq = next((b for b in branches if b.get("isHeadquarters")), branches[0] if branches else {}) or {}
+        city = (hq.get("city") or "").strip()
+        state = (hq.get("state") or "").strip()
+        loc_parts = [p for p in (city, state) if p]
+        location = ", ".join(loc_parts) if loc_parts else (company.get("location") or "Warangal, Telangana")
+        return {
+            "name": company.get("name") or "KYK Technologies Pvt. Ltd.",
+            "location": location,
+            "registrationNo": company.get("registrationNo") or "",
+            "taxId": company.get("taxId") or "",
+            "website": company.get("website") or "",
+            "phone": company.get("phone") or "",
+        }
+
+    def _build_all_payroll_staff():
+        """Return merged list of active employees + active HRMS staff roles, deduplicated by email."""
+        employees = db.read("employees") or []
+        admins = db.read("admins") or []
+        structures = db.read("salary_structures") or []
+        struct_by_emp = {s.get("employeeId"): s for s in structures if s.get("employeeId") is not None}
+        struct_by_email = {(s.get("employeeEmail") or "").strip().lower(): s for s in structures if s.get("employeeEmail")}
+        admin_by_email = {(a.get("email") or "").strip().lower(): a for a in admins if a.get("email")}
+
+        staff = []
+        seen_emails = set()
+
+        for emp in employees:
+            if (emp.get("status") or "active").lower() != "active":
+                continue
+            em = (emp.get("email") or "").strip().lower()
+            adm = admin_by_email.get(em)
+            role = (adm.get("role") if adm else None) or "employee"
+            role_label = (ROLES.get(role) or {}).get("label") or role.replace("_", " ").title()
+            st = struct_by_emp.get(emp.get("id")) or (struct_by_email.get(em) if em else None)
+            if em:
+                seen_emails.add(em)
+            staff.append({
+                "staffKey": f"emp:{emp['id']}",
+                "employeeId": emp["id"],
+                "userId": adm.get("id") if adm else emp.get("userId"),
+                "employeeCode": emp.get("employeeCode") or f"KYK-{emp['id']:03d}",
+                "name": emp.get("name") or "Staff",
+                "email": em,
+                "department": emp.get("department") or "Operations",
+                "designation": emp.get("designation") or role_label,
+                "role": role,
+                "roleLabel": role_label,
+                "basicSalary": _safe_int(emp.get("basicSalary"), 0),
+                "salaryStructure": st or {},
+            })
+
+        for adm in admins:
+            role = (adm.get("role") or "").strip().lower()
+            norm = _norm_role(role)
+            if (adm.get("status") or "active").lower() != "active":
+                continue
+            if role not in HRMS_ALLOWED_ROLES and norm not in HRMS_ALLOWED_ROLES:
+                continue
+            em = (adm.get("email") or "").strip().lower()
+            if em and em in seen_emails:
+                continue
+            if em:
+                seen_emails.add(em)
+            role_label = (ROLES.get(role) or ROLES.get(norm) or {}).get("label") or role.replace("_", " ").title()
+            st = struct_by_email.get(em) if em else None
+            staff.append({
+                "staffKey": f"adm:{adm['id']}",
+                "employeeId": None,
+                "userId": adm["id"],
+                "employeeCode": adm.get("employeeCode") or f"KYK-S{int(adm['id']):03d}",
+                "name": adm.get("name") or "Staff",
+                "email": em,
+                "department": adm.get("department") or "Operations",
+                "designation": adm.get("designation") or role_label,
+                "role": role,
+                "roleLabel": role_label,
+                "basicSalary": _safe_int(adm.get("basicSalary"), 0),
+                "salaryStructure": st or {},
+            })
+
+        staff.sort(key=lambda s: (s.get("name") or "").lower())
+        return staff
+
+    def _compute_payslip_payload(person, data, comp_meta):
+        month_year = clean(data.get("monthYear", ""), 20)
+        if not month_year or len(month_year) != 7 or "-" not in month_year:
+            return None, "Month year must be in format YYYY-MM (e.g. 2026-10)."
+
+        basic = _safe_int(data.get("basic", data.get("basicSalary")), 0)
+        hra = _safe_int(data.get("hra"), 0)
+        allowances = _safe_int(data.get("allowances", data.get("specialAllowance")), 0)
+        bonus = _safe_int(data.get("bonus"), 0)
+        pf = _safe_int(data.get("pf", data.get("pfDeduction")), 0)
+        prof_tax = _safe_int(data.get("professionalTax"), 0)
+        adv_recovery = _safe_int(data.get("advanceRecovery"), 0)
+        tax = _safe_int(data.get("tax", data.get("taxDeduction")), 0)
+
+        total_days, lop_days, paid_days, pay_period = _month_calendar_info(
+            month_year, data.get("lopDays", 0), data.get("paidDays")
+        )
+
+        gross = basic + hra + allowances + bonus
+        total_deductions = pf + prof_tax + adv_recovery + tax
+        net_pay = gross - total_deductions
+
+        status = clean(data.get("status", "published"), 20).lower()
+        if status not in {"draft", "published"}:
+            status = "published"
+
+        comp_name = clean(data.get("companyName", ""), 200) or comp_meta["name"]
+        comp_loc = clean(data.get("companyLocation", ""), 200) or comp_meta["location"]
+
+        return {
+            "employeeId": person.get("employeeId") or person.get("userId"),
+            "userId": person.get("userId"),
+            "staffKey": person.get("staffKey"),
+            "employeeCode": clean(data.get("employeeCode", ""), 50) or person.get("employeeCode") or "KYK-001",
+            "employeeName": clean(data.get("employeeName", ""), 150) or person.get("name") or "Staff",
+            "employeeEmail": (person.get("email") or "").lower(),
+            "department": clean(data.get("department", ""), 100) or person.get("department") or "Operations",
+            "designation": clean(data.get("designation", ""), 100) or person.get("designation") or "Staff",
+            "role": person.get("role") or "employee",
+            "roleLabel": person.get("roleLabel") or "Employee",
+            "monthYear": month_year,
+            "payPeriod": pay_period,
+            "totalDays": total_days,
+            "paidDays": paid_days,
+            "lopDays": lop_days,
+            "companyName": comp_name,
+            "companyLocation": comp_loc,
+            "basic": basic,
+            "hra": hra,
+            "allowances": allowances,
+            "bonus": bonus,
+            "grossEarnings": gross,
+            "pf": pf,
+            "professionalTax": prof_tax,
+            "advanceRecovery": adv_recovery,
+            "tax": tax,
+            "deductions": total_deductions,
+            "netPay": net_pay,
+            "status": status,
+        }, None
+
+    def _sync_monthly_run_totals(month_year, processor_name="HR"):
+        runs = db.read("payroll_runs") or []
+        slips = [p for p in (db.read("payslips") or []) if p.get("monthYear") == month_year]
+        run = next((r for r in runs if r.get("monthYear") == month_year), None)
+        if not slips and not run:
+            return None
+        total_gross = sum(_safe_int(s.get("grossEarnings"), 0) for s in slips)
+        total_ded = sum(_safe_int(s.get("deductions"), 0) for s in slips)
+        total_net = sum(_safe_int(s.get("netPay"), 0) for s in slips)
+        all_published = bool(slips) and all(s.get("status") == "published" for s in slips)
+        now_str = _now_iso()
+        if not run:
+            run = db.insert("payroll_runs", {
+                "monthYear": month_year,
+                "status": "published" if all_published else "calculated",
+                "totalGross": total_gross,
+                "totalDeductions": total_ded,
+                "totalNet": total_net,
+                "employeeCount": len(slips),
+                "processedBy": processor_name,
+                "processedAt": now_str,
+                "publishedAt": now_str if all_published else None,
+            })
+        else:
+            patch = {
+                "totalGross": total_gross,
+                "totalDeductions": total_ded,
+                "totalNet": total_net,
+                "employeeCount": len(slips),
+            }
+            if all_published and run.get("status") != "published":
+                patch["status"] = "published"
+                patch["publishedAt"] = now_str
+            run = db.update("payroll_runs", run["id"], patch)
+        for s in slips:
+            if s.get("payrollRunId") != run["id"]:
+                db.update("payslips", s["id"], {"payrollRunId": run["id"]})
+        return run
+
+    @app.get("/api/payroll/staff")
+    @role_required("hr_manager")
+    def list_payroll_staff():
+        return jsonify({
+            "staff": _build_all_payroll_staff(),
+            "company": _get_company_payslip_meta(),
+        })
+
+    @app.get("/api/payroll/payslips")
+    @role_required("hr_manager")
+    def list_all_payslips_admin():
+        month_filter = clean(request.args.get("monthYear", ""), 20)
+        q = (request.args.get("q") or "").strip().lower()
+        slips = db.read("payslips") or []
+        out = []
+        for s in slips:
+            if month_filter and s.get("monthYear") != month_filter:
+                continue
+            if q:
+                hay = " ".join([
+                    str(s.get("employeeName") or ""),
+                    str(s.get("employeeCode") or ""),
+                    str(s.get("employeeEmail") or ""),
+                    str(s.get("designation") or ""),
+                ]).lower()
+                if q not in hay:
+                    continue
+            out.append(s)
+        out.sort(key=lambda p: (p.get("monthYear") or "", p.get("publishedAt") or p.get("updatedAt") or "", p.get("id") or 0), reverse=True)
+        return jsonify(out)
+
+    @app.post("/api/payroll/payslips/generate")
+    @role_required("hr_manager")
+    def generate_single_payslip():
+        data = request.get_json(silent=True) or {}
+        staff = _build_all_payroll_staff()
+        staff_key = clean(data.get("staffKey", ""), 60)
+        target_email = clean(data.get("employeeEmail", ""), 255).lower()
+        target_emp_id = data.get("employeeId")
+
+        person = None
+        if staff_key:
+            person = next((s for s in staff if s.get("staffKey") == staff_key), None)
+        if not person and target_email:
+            person = next((s for s in staff if (s.get("email") or "").lower() == target_email), None)
+        if not person and target_emp_id is not None:
+            person = next((s for s in staff if s.get("employeeId") == target_emp_id or s.get("userId") == target_emp_id), None)
+        if not person:
+            return error("Selected employee or staff member was not found.", 404)
+
+        comp_meta = _get_company_payslip_meta()
+        slip_data, err_msg = _compute_payslip_payload(person, data, comp_meta)
+        if err_msg:
+            return error(err_msg, 400)
+
+        month_year = slip_data["monthYear"]
+        now_str = _now_iso()
+        if slip_data["status"] == "published":
+            slip_data["publishedAt"] = now_str
+        slip_data["updatedAt"] = now_str
+        slip_data["generatedBy"] = request.admin.get("name", "Admin")
+
+        # Upsert existing payslip for same person (match by email first, else employeeId/staffKey) and month
+        all_slips = db.read("payslips") or []
+        p_email = (person.get("email") or "").lower()
+        existing = next(
+            (
+                p for p in all_slips
+                if p.get("monthYear") == month_year and (
+                    (p_email and (p.get("employeeEmail") or "").lower() == p_email)
+                    or (person.get("staffKey") and p.get("staffKey") == person.get("staffKey"))
+                )
+            ),
+            None,
+        )
+
+        slip_id_arg = data.get("payslipId")
+        if not existing and slip_id_arg:
+            found_by_id = db.find("payslips", _safe_int(slip_id_arg, 0))
+            if found_by_id:
+                existing = found_by_id
+
+        runs = db.read("payroll_runs") or []
+        run = next((r for r in runs if r.get("monthYear") == month_year), None)
+        if not run:
+            run = db.insert("payroll_runs", {
+                "monthYear": month_year,
+                "status": "published" if slip_data["status"] == "published" else "calculated",
+                "totalGross": 0,
+                "totalDeductions": 0,
+                "totalNet": 0,
+                "employeeCount": 0,
+                "processedBy": request.admin.get("name", "Admin"),
+                "processedAt": now_str,
+            })
+        slip_data["payrollRunId"] = run["id"]
+
+        if existing:
+            saved = db.update("payslips", existing["id"], slip_data)
+        else:
+            slip_data["createdAt"] = now_str
+            saved = db.insert("payslips", slip_data)
+
+        _sync_monthly_run_totals(month_year, request.admin.get("name", "Admin"))
+
+        # Optionally update salary structure defaults
+        if data.get("saveAsDefault"):
+            struct_payload = {
+                "employeeId": person.get("employeeId") or person.get("userId"),
+                "employeeEmail": p_email,
+                "employeeName": slip_data["employeeName"],
+                "basicSalary": slip_data["basic"],
+                "hra": slip_data["hra"],
+                "specialAllowance": slip_data["allowances"],
+                "conveyance": 0,
+                "pfDeduction": slip_data["pf"],
+                "professionalTax": slip_data["professionalTax"],
+                "advanceRecovery": slip_data["advanceRecovery"],
+                "taxDeduction": slip_data["tax"],
+                "grossSalary": slip_data["grossEarnings"],
+                "netSalary": slip_data["netPay"],
+                "effectiveFrom": _today_iso(),
+                "updatedAt": now_str,
+            }
+            existing_struct = next(
+                (
+                    s for s in (db.read("salary_structures") or [])
+                    if (p_email and (s.get("employeeEmail") or "").lower() == p_email)
+                    or (person.get("employeeId") and s.get("employeeId") == person.get("employeeId"))
+                ),
+                None,
+            )
+            if existing_struct:
+                db.update("salary_structures", existing_struct["id"], struct_payload)
+            else:
+                db.insert("salary_structures", struct_payload)
+            if person.get("employeeId"):
+                db.update("employees", person["employeeId"], {"basicSalary": slip_data["basic"]})
+
+        if slip_data["status"] == "published":
+            db.insert("notifications", {
+                "userId": person.get("userId") or person.get("employeeId"),
+                "userEmail": p_email,
+                "title": f"Payslip Available — {month_year}",
+                "message": f"Your salary slip for {slip_data['payPeriod']} is ready. Net Pay: INR {slip_data['netPay']:,}",
+                "category": "payroll",
+                "read": False,
+                "createdAt": now_str,
+            })
+
+        audit(
+            request.admin,
+            "payslip_generated",
+            f"{slip_data['employeeName']} ({slip_data['employeeCode']}) — {month_year}: Net INR {slip_data['netPay']:,}",
+        )
+        return jsonify({"payslip": saved, "company": comp_meta}), 201 if not existing else 200
+
+    @app.post("/api/payroll/payslips/<int:slip_id>/publish")
+    @role_required("hr_manager")
+    def publish_single_payslip(slip_id):
+        slip = db.find("payslips", slip_id)
+        if not slip:
+            return error("Payslip not found.", 404)
+        now_str = _now_iso()
+        updated = db.update("payslips", slip_id, {"status": "published", "publishedAt": now_str, "updatedAt": now_str})
+        if slip.get("monthYear"):
+            _sync_monthly_run_totals(slip.get("monthYear"), request.admin.get("name", "Admin"))
+        db.insert("notifications", {
+            "userId": slip.get("userId") or slip.get("employeeId"),
+            "userEmail": (slip.get("employeeEmail") or "").lower(),
+            "title": f"Payslip Published — {slip.get('monthYear')}",
+            "message": f"Your salary slip for {slip.get('payPeriod') or slip.get('monthYear')} is now available. Net Pay: INR {_safe_int(slip.get('netPay'), 0):,}",
+            "category": "payroll",
+            "read": False,
+            "createdAt": now_str,
+        })
+        audit(request.admin, "payslip_published", f"Payslip #{slip_id} ({slip.get('employeeName')} — {slip.get('monthYear')})")
+        return jsonify(updated)
+
+    @app.delete("/api/payroll/payslips/<int:slip_id>")
+    @role_required("hr_manager")
+    def delete_single_payslip(slip_id):
+        slip = db.find("payslips", slip_id)
+        if not slip:
+            return error("Payslip not found.", 404)
+        month_year = slip.get("monthYear")
+        db.remove("payslips", slip_id)
+        if month_year:
+            _sync_monthly_run_totals(month_year, request.admin.get("name", "Admin"))
+        audit(request.admin, "payslip_deleted", f"Payslip #{slip_id} ({slip.get('employeeName')} — {month_year})")
+        return jsonify({"message": "Payslip deleted."})
+
     @app.get("/api/payroll/salary-structures")
     @role_required("hr_manager")
     def list_salary_structures():
@@ -1016,16 +1423,20 @@ def register_hrms_routes(app, deps):
             "processedAt": _now_iso(),
         })
 
-        # Calculate payslip for each employee
+        # Calculate payslip for each employee / staff member
+        comp_meta = _get_company_payslip_meta()
+        total_days, _, _, pay_period = _month_calendar_info(month_year, 0)
         for emp in employees:
             struct = next((s for s in db.read("salary_structures") if s.get("employeeId") == emp["id"]), None)
-            basic = struct.get("basicSalary", emp.get("basicSalary", 50000)) if struct else emp.get("basicSalary", 50000)
-            hra = struct.get("hra", int(basic * 0.4)) if struct else int(basic * 0.4)
-            allowances = struct.get("specialAllowance", int(basic * 0.2)) + struct.get("conveyance", 3000) if struct else int(basic * 0.2) + 3000
-            pf = struct.get("pfDeduction", min(1800, int(basic * 0.12))) if struct else min(1800, int(basic * 0.12))
-            tax = struct.get("taxDeduction", int(basic * 0.05)) if struct else int(basic * 0.05)
+            basic = _safe_int(struct.get("basicSalary", emp.get("basicSalary", 50000)) if struct else emp.get("basicSalary", 50000), 50000)
+            hra = _safe_int(struct.get("hra", int(basic * 0.4)) if struct else int(basic * 0.4), 0)
+            allowances = _safe_int((struct.get("specialAllowance", int(basic * 0.2)) + struct.get("conveyance", 0)) if struct else int(basic * 0.2), 0)
+            pf = _safe_int(struct.get("pfDeduction", min(1800, int(basic * 0.12))) if struct else min(1800, int(basic * 0.12)), 0)
+            prof_tax = _safe_int(struct.get("professionalTax", 200) if struct else 200, 0)
+            adv_rec = _safe_int(struct.get("advanceRecovery", 0) if struct else 0, 0)
+            tax = _safe_int(struct.get("taxDeduction", int(basic * 0.05)) if struct else int(basic * 0.05), 0)
             gross = basic + hra + allowances
-            deductions = pf + tax
+            deductions = pf + prof_tax + adv_rec + tax
             net = gross - deductions
 
             total_gross += gross
@@ -1036,19 +1447,28 @@ def register_hrms_routes(app, deps):
             existing_slip = next((p for p in db.read("payslips") if p.get("payrollRunId") == run_record["id"] and p.get("employeeId") == emp["id"]), None)
             slip_data = {
                 "payrollRunId": run_record["id"],
+                "staffKey": f"emp:{emp['id']}",
                 "employeeId": emp["id"],
                 "employeeCode": emp.get("employeeCode", f"KYK-{emp['id']:03d}"),
                 "employeeName": emp.get("name", "Staff"),
-                "employeeEmail": emp.get("email", ""),
+                "employeeEmail": (emp.get("email", "") or "").lower(),
                 "department": emp.get("department", "Engineering"),
                 "designation": emp.get("designation", "Staff"),
                 "monthYear": month_year,
+                "payPeriod": pay_period,
+                "totalDays": total_days,
+                "paidDays": total_days,
+                "lopDays": 0,
+                "companyName": comp_meta["name"],
+                "companyLocation": comp_meta["location"],
                 "basic": basic,
                 "hra": hra,
                 "allowances": allowances,
                 "bonus": 0,
                 "grossEarnings": gross,
                 "pf": pf,
+                "professionalTax": prof_tax,
+                "advanceRecovery": adv_rec,
                 "tax": tax,
                 "deductions": deductions,
                 "netPay": net,
@@ -1116,14 +1536,24 @@ def register_hrms_routes(app, deps):
         audit(request.admin, "payroll_published", f"Run {run.get('monthYear')} ({len(slips)} payslips)")
         return jsonify({"message": f"Payroll published. {len(slips)} payslips are now live."})
 
+    def _slip_belongs_to_admin(slip, admin):
+        slip_email = (slip.get("employeeEmail") or "").strip().lower()
+        admin_email = (admin.get("email") or "").strip().lower()
+        if slip_email and admin_email:
+            return slip_email == admin_email
+        if slip.get("userId") is not None and slip.get("userId") == admin.get("id"):
+            return True
+        return slip.get("employeeId") == admin.get("id")
+
     @app.get("/api/payslips/my")
     @admin_required
     def get_my_payslips():
         admin = request.admin
-        my_email = (admin.get("email") or "").lower()
-        my_id = admin["id"]
-        slips = [p for p in (db.read("payslips") or []) if ((my_email and (p.get("employeeEmail") or "").lower() == my_email) or p.get("employeeId") == my_id) and p.get("status") == "published"]
-        slips.sort(key=lambda p: p.get("monthYear") or "", reverse=True)
+        slips = [
+            p for p in (db.read("payslips") or [])
+            if p.get("status") == "published" and _slip_belongs_to_admin(p, admin)
+        ]
+        slips.sort(key=lambda p: (p.get("monthYear") or "", p.get("publishedAt") or p.get("id") or 0), reverse=True)
         return jsonify(slips)
 
     @app.get("/api/payslips/<int:slip_id>")
@@ -1134,12 +1564,14 @@ def register_hrms_routes(app, deps):
             return error("Payslip not found.", 404)
 
         admin = request.admin
-        slip_email = (slip.get("employeeEmail") or "").lower()
-        admin_email = (admin.get("email") or "").lower()
-        if (not slip_email or slip_email != admin_email) and slip.get("employeeId") != admin["id"] and admin.get("role") not in {"super_admin", "admin", "hr_manager"}:
+        norm_role = _norm_role(admin.get("role", ""))
+        is_hr_or_admin = norm_role in {"super_admin", "hr_manager"} or admin.get("role") in {"super_admin", "admin", "hr_manager", "hr"}
+        if not _slip_belongs_to_admin(slip, admin) and not is_hr_or_admin:
             return error("You are not authorized to view this payslip.", 403)
+        if slip.get("status") != "published" and not is_hr_or_admin:
+            return error("This payslip has not been published yet.", 403)
 
-        company = (db.read("companies") or [{}])[0]
+        company = _get_company_payslip_meta()
         return jsonify({"payslip": slip, "company": company})
 
     @app.get("/api/admin/payroll/summary")

@@ -500,5 +500,86 @@ def test_12_admin_user_full_edit_details_and_hard_delete(client):
     assert not any(str(p.get("adminId")) == str(created_id) for p in (db.read("presence_logs") or []))
 
 
+def test_13_individual_payslip_generator_and_role_access(client):
+    admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    emp_token, _ = login(client, "employee@kyktechnologies.com", "Emp@12345")
+    emp_headers = {"Authorization": f"Bearer {emp_token}"}
+
+    rec_token, _ = login(client, "recruiter@kyktechnologies.com", "Recruiter@12345")
+    rec_headers = {"Authorization": f"Bearer {rec_token}"}
+
+    # 1. Admin can list ALL payroll staff (employees + other HRMS staff roles) and company metadata
+    staff_res = client.get("/api/payroll/staff", headers=admin_headers)
+    assert staff_res.status_code == 200
+    staff_payload = staff_res.get_json()
+    staff = staff_payload["staff"]
+    emails = {s.get("email") for s in staff}
+    assert "employee@kyktechnologies.com" in emails
+    assert "recruiter@kyktechnologies.com" in emails
+    assert staff_payload["company"].get("name")
+
+    # Non-HR roles cannot list payroll staff or generate payslips
+    assert client.get("/api/payroll/staff", headers=emp_headers).status_code == 403
+    assert client.get("/api/payroll/staff", headers=rec_headers).status_code == 403
+
+    # 2. Generate a draft payslip for Recruiter using exact reference photo calculations
+    rec_person = next(s for s in staff if s.get("email") == "recruiter@kyktechnologies.com")
+    gen_res = client.post("/api/payroll/payslips/generate", headers=admin_headers, json={
+        "staffKey": rec_person["staffKey"],
+        "monthYear": "2026-10",
+        "lopDays": 0,
+        "basic": 32000,
+        "hra": 12800,
+        "allowances": 15200,
+        "pf": 3840,
+        "professionalTax": 200,
+        "advanceRecovery": 1000,
+        "tax": 0,
+        "status": "draft",
+        "saveAsDefault": False,
+    })
+    assert gen_res.status_code in (200, 201), gen_res.get_data(as_text=True)
+    slip = gen_res.get_json()["payslip"]
+    slip_id = slip["id"]
+    assert slip["payPeriod"] == "1\u201331 October 2026"
+    assert slip["totalDays"] == 31
+    assert slip["paidDays"] == 31
+    assert slip["lopDays"] == 0
+    assert slip["grossEarnings"] == 60000
+    assert slip["deductions"] == 5040
+    assert slip["netPay"] == 54960
+    assert slip["status"] == "draft"
+
+    # Draft payslip must NOT be visible to recruiter yet
+    rec_my_before = client.get("/api/payslips/my", headers=rec_headers).get_json()
+    assert not any(p["id"] == slip_id for p in rec_my_before)
+    assert client.get(f"/api/payslips/{slip_id}", headers=rec_headers).status_code == 403
+
+    # 3. Publish payslip -> Recruiter immediately sees it; Employee cannot access Recruiter's slip
+    pub_res = client.post(f"/api/payroll/payslips/{slip_id}/publish", headers=admin_headers)
+    assert pub_res.status_code == 200
+    assert pub_res.get_json()["status"] == "published"
+
+    rec_my_after = client.get("/api/payslips/my", headers=rec_headers).get_json()
+    matched = next((p for p in rec_my_after if p["id"] == slip_id), None)
+    assert matched is not None
+    assert matched["netPay"] == 54960
+
+    detail_res = client.get(f"/api/payslips/{slip_id}", headers=rec_headers)
+    assert detail_res.status_code == 200
+    assert detail_res.get_json()["payslip"]["grossEarnings"] == 60000
+
+    # Other employees cannot inspect someone else's payslip
+    assert client.get(f"/api/payslips/{slip_id}", headers=emp_headers).status_code == 403
+
+    # 4. Admin can list & delete generated payslips cleanly
+    all_slips = client.get("/api/payroll/payslips?monthYear=2026-10", headers=admin_headers).get_json()
+    assert any(p["id"] == slip_id for p in all_slips)
+    del_res = client.delete(f"/api/payroll/payslips/{slip_id}", headers=admin_headers)
+    assert del_res.status_code == 200
+
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])

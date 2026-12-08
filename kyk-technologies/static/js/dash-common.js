@@ -679,12 +679,122 @@ function ensureRolePanels(tabs){
       <h4>My Leave Applications</h4>
       <table><thead><tr><th>Type</th><th>Duration</th><th>Days</th><th>Reason</th><th>Status</th><th>Applied On</th><th>Action</th></tr></thead><tbody id="myLeavesBody"></tbody></table>`,
     payroll:`
-      <div class="panel-header-row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-        <h3>Payroll &amp; Salary Operations</h3>
-        <button class="btn btn-primary" id="generatePayrollBtn">+ Run Monthly Payroll</button>
+      <div class="panel-header-row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
+        <div>
+          <h3 style="margin:0;">Payroll &amp; Salary Operations</h3>
+          <small style="color:var(--steel-light);">Select any employee or staff member, enter salary figures, and auto-generate &amp; publish their payslip.</small>
+        </div>
+        <button class="btn btn-outline btn-sm" id="generatePayrollBtn">+ Run Bulk Monthly Payroll</button>
       </div>
       <div class="stat-cards" id="payrollStats"></div>
-      <h4 style="margin-top:20px;">Monthly Payroll Runs</h4>
+
+      <!-- Individual Payslip Generator Studio -->
+      <div class="form-card" id="payslipStudioCard" style="margin-top:20px;margin-bottom:24px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+          <div>
+            <h4 style="margin:0;">Generate Employee Payslip</h4>
+            <small style="color:var(--steel-light);">Choose an employee to auto-fill all details, enter salary figures, and totals auto-calculate live.</small>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm" id="psAutoSplitBtn" title="Auto-fill HRA (40%), Special Allowance (20%), PF (12% capped at 1800), PT (200), TDS (5%) from Basic Pay">Auto-fill from Basic</button>
+            <button type="button" class="btn btn-outline btn-sm" id="psClearBtn">Reset Amounts</button>
+          </div>
+        </div>
+
+        <div class="payslip-studio">
+          <form id="payslipGeneratorForm">
+            <input type="hidden" id="psEditSlipId" value="" />
+            <div style="display:grid;grid-template-columns:1.4fr 1fr 0.7fr;gap:10px;">
+              <div class="field">
+                <label>Select Employee / Staff *</label>
+                <select id="psStaffSelect" required>
+                  <option value="">-- Select Employee / Staff --</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Pay Month *</label>
+                <input type="month" id="psMonthYear" required />
+              </div>
+              <div class="field">
+                <label>LOP Days</label>
+                <input type="number" id="psLopDays" min="0" max="31" step="1" value="0" />
+              </div>
+            </div>
+
+            <div class="payslip-staff-matter" id="psEmployeeMatter">
+              <div class="matter-item"><small>Employee</small><b id="psMatterName">Select an employee</b></div>
+              <div class="matter-item"><small>Employee ID</small><b id="psMatterCode">—</b></div>
+              <div class="matter-item"><small>Designation</small><b id="psMatterDesignation">—</b></div>
+              <div class="matter-item"><small>Pay Period</small><b id="psMatterPeriod">—</b></div>
+              <div class="matter-item"><small>Paid Days</small><b id="psMatterPaidDays">—</b></div>
+              <div class="matter-item"><small>Department / Role</small><b id="psMatterDept">—</b></div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:10px;">
+              <div>
+                <h5 style="margin:0 0 8px;color:#93c5fd;font-size:0.82rem;text-transform:uppercase;letter-spacing:.04em;">Earnings (₹)</h5>
+                <div class="field"><label>Basic pay</label><input type="number" id="psBasic" min="0" step="1" value="0" /></div>
+                <div class="field"><label>House rent allowance</label><input type="number" id="psHra" min="0" step="1" value="0" /></div>
+                <div class="field"><label>Special allowance</label><input type="number" id="psAllowances" min="0" step="1" value="0" /></div>
+              </div>
+              <div>
+                <h5 style="margin:0 0 8px;color:#fca5a5;font-size:0.82rem;text-transform:uppercase;letter-spacing:.04em;">Deductions (₹)</h5>
+                <div class="field"><label>Employee PF</label><input type="number" id="psPf" min="0" step="1" value="0" /></div>
+                <div class="field"><label>Professional tax</label><input type="number" id="psProfTax" min="0" step="1" value="0" /></div>
+                <div class="field"><label>Salary advance recovery</label><input type="number" id="psAdvance" min="0" step="1" value="0" /></div>
+                <div class="field"><label>Income-tax TDS</label><input type="number" id="psTax" min="0" step="1" value="0" /></div>
+              </div>
+            </div>
+
+            <details style="margin:8px 0;">
+              <summary style="cursor:pointer;font-size:0.8rem;color:var(--steel-light);">Company header override (optional)</summary>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;">
+                <div class="field"><label>Company Name</label><input type="text" id="psCompanyName" placeholder="KYK Technologies Pvt. Ltd." /></div>
+                <div class="field"><label>Location</label><input type="text" id="psCompanyLocation" placeholder="Warangal, Telangana" /></div>
+              </div>
+            </details>
+
+            <div class="payslip-totals-strip">
+              <div class="payslip-total-box"><small>Gross earnings (Auto)</small><b id="psAutoGross">₹0</b></div>
+              <div class="payslip-total-box"><small>Total deductions (Auto)</small><b id="psAutoDeductions">₹0</b></div>
+              <div class="payslip-total-box net"><small>Net pay (Auto)</small><b id="psAutoNet">₹0</b></div>
+            </div>
+
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--steel-light);margin:8px 0 12px;cursor:pointer;">
+              <input type="checkbox" id="psSaveDefault" checked style="inline-size:15px;block-size:15px;" />
+              <span>Save these figures as this employee&apos;s default salary structure</span>
+            </label>
+
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" id="psPublishBtn">Generate &amp; Publish Payslip</button>
+              <button type="button" class="btn btn-outline" id="psDraftBtn">Save as Draft</button>
+              <button type="button" class="btn btn-outline" id="psPrintPreviewBtn">🖨️ Print / Save PDF</button>
+            </div>
+            <div class="form-msg" id="psGenMsg" style="margin-top:10px;"></div>
+          </form>
+
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <small style="color:var(--steel-light);font-weight:600;text-transform:uppercase;letter-spacing:.04em;">Live Payslip Preview (Shown identically to employee)</small>
+            </div>
+            <div id="psLivePreview"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hrms-section" style="margin-top:24px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <h4 style="margin:0;">Generated Payslips</h4>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input type="month" id="psFilterMonth" style="padding:6px 10px;border-radius:8px;border:1px solid var(--glass-border);background:rgba(255,255,255,0.04);color:#fff;" />
+            <input type="search" id="psFilterSearch" placeholder="Search employee..." style="padding:6px 10px;border-radius:8px;border:1px solid var(--glass-border);background:rgba(255,255,255,0.04);color:#fff;" />
+            <button type="button" class="btn btn-outline btn-sm" id="psFilterResetBtn">All</button>
+          </div>
+        </div>
+        <table><thead><tr><th>Employee</th><th>ID</th><th>Pay Period</th><th>Days (Paid/LOP)</th><th>Gross</th><th>Deductions</th><th>Net Pay</th><th>Status</th><th>Actions</th></tr></thead><tbody id="generatedPayslipsBody"></tbody></table>
+      </div>
+
+      <h4 style="margin-top:28px;">Monthly Payroll Runs</h4>
       <table><thead><tr><th>Month / Year</th><th>Employees</th><th>Gross Total</th><th>Deductions</th><th>Net Payout</th><th>Status</th><th>Actions</th></tr></thead><tbody id="payrollRunsBody"></tbody></table>
       <div class="hrms-section" style="margin-top:28px;">
         <h4>Employee Salary Structures</h4>
@@ -694,7 +804,9 @@ function ensureRolePanels(tabs){
       <div class="panel-header-row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
         <h3>My Payslips</h3>
       </div>
-      <table><thead><tr><th>Pay Period</th><th>Basic</th><th>Allowances</th><th>Deductions</th><th>Net Salary</th><th>Status</th><th>Action</th></tr></thead><tbody id="myPayslipsBody"></tbody></table>`,
+      <div id="myLatestPayslipWrap" style="margin-bottom:24px;"></div>
+      <h4>Payslip History</h4>
+      <table><thead><tr><th>Pay Period</th><th>Paid / LOP Days</th><th>Gross Earnings</th><th>Deductions</th><th>Net Pay</th><th>Status</th><th>Action</th></tr></thead><tbody id="myPayslipsBody"></tbody></table>`,
     timesheets:`
       <div class="panel-header-row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
         <h3>Timesheet Approvals</h3>
@@ -3209,24 +3321,498 @@ async function cancelMyLeave(id){
   }catch(e){ alert(e.message); }
 }
 
-/* ── Module 5: Payroll & Payslips ── */
+/* ── Module 5: Payroll & Payslips (Reference Card + Individual Generator) ── */
+const _PAYROLL_MONTH_NAMES = [
+  'January','February','March','April','May','June',
+  'July','August','September','October','November','December'
+];
+const _PAYROLL_MONTH_SHORT = [
+  'JAN','FEB','MAR','APR','MAY','JUN',
+  'JUL','AUG','SEP','OCT','NOV','DEC'
+];
+
+function formatINR(val){
+  const n = Math.round(Number(val || 0));
+  return '₹' + n.toLocaleString('en-IN');
+}
+
+function formatMonthTag(monthYear){
+  const parts = String(monthYear || '').split('-');
+  if(parts.length === 2){
+    const mIdx = parseInt(parts[1], 10) - 1;
+    if(mIdx >= 0 && mIdx < 12) return `${_PAYROLL_MONTH_SHORT[mIdx]} ${parts[0]}`;
+  }
+  return String(monthYear || '').toUpperCase() || 'PAYSLIP';
+}
+
+function calcMonthPeriodInfo(monthYear, lopInput){
+  const parts = String(monthYear || '').split('-');
+  let totalDays = 30;
+  let label = String(monthYear || '—');
+  if(parts.length === 2){
+    const yr = parseInt(parts[0], 10);
+    const mo = parseInt(parts[1], 10);
+    if(yr > 1900 && mo >= 1 && mo <= 12){
+      totalDays = new Date(yr, mo, 0).getDate();
+      label = `1–${totalDays} ${_PAYROLL_MONTH_NAMES[mo - 1]} ${yr}`;
+    }
+  }
+  const lop = Math.max(0, Math.min(totalDays, Math.round(Number(lopInput || 0))));
+  const paid = Math.max(0, totalDays - lop);
+  return { totalDays, lopDays: lop, paidDays: paid, payPeriod: label };
+}
+
+function printPayslipElement(targetEl){
+  document.querySelectorAll('.payslip-print-target').forEach(el => el.classList.remove('payslip-print-target'));
+  if(targetEl) targetEl.classList.add('payslip-print-target');
+  window.print();
+}
+
+function renderPayslipCard(slip = {}, comp = {}, opts = {}){
+  const pInfo = calcMonthPeriodInfo(slip.monthYear, slip.lopDays ?? 0);
+  const compName = slip.companyName || comp.name || 'KYK Technologies Pvt. Ltd.';
+  const compLoc = slip.companyLocation || comp.location || 'Warangal, Telangana';
+  const payPeriod = slip.payPeriod || pInfo.payPeriod;
+  const lopDays = slip.lopDays != null ? Number(slip.lopDays) : pInfo.lopDays;
+  const paidDays = slip.paidDays != null ? Number(slip.paidDays) : pInfo.paidDays;
+
+  const basic = Number(slip.basic || 0);
+  const hra = Number(slip.hra || 0);
+  const allowances = Number(slip.allowances || 0);
+  const bonus = Number(slip.bonus || 0);
+  const gross = slip.grossEarnings != null ? Number(slip.grossEarnings) : (basic + hra + allowances + bonus);
+
+  const pf = Number(slip.pf || 0);
+  const profTax = Number(slip.professionalTax ?? 0);
+  const advRecovery = Number(slip.advanceRecovery || 0);
+  const tax = Number(slip.tax || 0);
+  const totalDed = slip.deductions != null ? Number(slip.deductions) : (pf + profTax + advRecovery + tax);
+  const netPay = slip.netPay != null ? Number(slip.netPay) : (gross - totalDed);
+
+  const earn4Label = bonus > 0 ? 'Bonus' : '&nbsp;';
+  const earn4Val = bonus > 0 ? formatINR(bonus) : '&nbsp;';
+  const targetCls = opts.printTarget ? ' payslip-print-target' : '';
+  const actionsHtml = opts.showActions ? `
+    <div class="payslip-actions-bar print-btn">
+      <button type="button" class="btn btn-outline" onclick="printPayslipElement(this.closest('.payslip-sheet'))">🖨️ Print / Save PDF</button>
+      ${opts.showClose ? `<button type="button" class="btn btn-primary" onclick="closeHrmsModal()">Close</button>` : ''}
+    </div>` : '';
+
+  return `
+    <div class="payslip-sheet${targetCls}">
+      <div class="payslip-banner">
+        <div class="payslip-banner-left">
+          <h2>${esc(compName)}</h2>
+          <p>${esc(compLoc)}</p>
+        </div>
+        <div class="payslip-banner-right">PAYSLIP &bull; ${esc(formatMonthTag(slip.monthYear))}</div>
+      </div>
+
+      <div class="payslip-meta-grid">
+        <div class="payslip-meta-item"><small>Employee</small><b>${esc(slip.employeeName || '—')}</b></div>
+        <div class="payslip-meta-item"><small>Employee ID</small><b>${esc(slip.employeeCode || '—')}</b></div>
+        <div class="payslip-meta-item"><small>Designation</small><b>${esc(slip.designation || '—')}</b></div>
+        <div class="payslip-meta-item"><small>Pay period</small><b>${esc(payPeriod)}</b></div>
+        <div class="payslip-meta-item"><small>Paid days</small><b>${paidDays}</b></div>
+        <div class="payslip-meta-item"><small>LOP days</small><b>${lopDays}</b></div>
+      </div>
+
+      <div class="payslip-table-wrap">
+        <table class="payslip-breakdown">
+          <thead>
+            <tr>
+              <th>Earnings</th>
+              <th class="amt">Amount</th>
+              <th class="sep-col">Deductions</th>
+              <th class="amt">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Basic pay</td>
+              <td class="amt">${formatINR(basic)}</td>
+              <td class="sep-col">Employee PF</td>
+              <td class="amt">${formatINR(pf)}</td>
+            </tr>
+            <tr>
+              <td>House rent allowance</td>
+              <td class="amt">${formatINR(hra)}</td>
+              <td class="sep-col">Professional tax</td>
+              <td class="amt">${formatINR(profTax)}</td>
+            </tr>
+            <tr>
+              <td>Special allowance</td>
+              <td class="amt">${formatINR(allowances)}</td>
+              <td class="sep-col">Salary advance recovery</td>
+              <td class="amt">${formatINR(advRecovery)}</td>
+            </tr>
+            <tr>
+              <td>${earn4Label}</td>
+              <td class="amt">${earn4Val}</td>
+              <td class="sep-col">Income-tax TDS</td>
+              <td class="amt">${formatINR(tax)}</td>
+            </tr>
+            <tr class="summary-row">
+              <td>Gross earnings</td>
+              <td class="amt">${formatINR(gross)}</td>
+              <td class="sep-col">Total deductions</td>
+              <td class="amt">${formatINR(totalDed)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="payslip-net-bar">
+        <div class="net-label">Net pay</div>
+        <div class="net-calc">
+          <span class="net-formula">${formatINR(gross)} &minus; ${formatINR(totalDed)} =</span>
+          <span class="net-value">${formatINR(netPay)}</span>
+        </div>
+      </div>
+      ${actionsHtml}
+    </div>
+  `;
+}
+
+let _payrollStaffList = [];
+let _payrollCompanyMeta = {};
+let _payrollSlipsCache = [];
+let _payrollBound = false;
+
+function _numVal(id){
+  const el = $(id);
+  const v = el ? Number(el.value || 0) : 0;
+  return Number.isFinite(v) && v >= 0 ? Math.round(v) : 0;
+}
+
+function _getSelectedPayrollPerson(){
+  const key = $('psStaffSelect') ? $('psStaffSelect').value : '';
+  return _payrollStaffList.find(s => s.staffKey === key) || null;
+}
+
+function updatePayslipPreview(){
+  const person = _getSelectedPayrollPerson();
+  const monthYear = ($('psMonthYear') && $('psMonthYear').value) || '';
+  const pInfo = calcMonthPeriodInfo(monthYear, _numVal('psLopDays'));
+
+  txt($('psMatterName'), person ? person.name : 'Select an employee');
+  txt($('psMatterCode'), person ? person.employeeCode : '—');
+  txt($('psMatterDesignation'), person ? person.designation : '—');
+  txt($('psMatterPeriod'), monthYear ? pInfo.payPeriod : '—');
+  txt($('psMatterPaidDays'), monthYear ? String(pInfo.paidDays) : '—');
+  txt($('psMatterDept'), person ? `${person.department || 'Operations'} (${person.roleLabel || 'Staff'})` : '—');
+
+  const basic = _numVal('psBasic');
+  const hra = _numVal('psHra');
+  const allowances = _numVal('psAllowances');
+  const pf = _numVal('psPf');
+  const profTax = _numVal('psProfTax');
+  const adv = _numVal('psAdvance');
+  const tax = _numVal('psTax');
+
+  const gross = basic + hra + allowances;
+  const totalDed = pf + profTax + adv + tax;
+  const net = gross - totalDed;
+
+  txt($('psAutoGross'), formatINR(gross));
+  txt($('psAutoDeductions'), formatINR(totalDed));
+  txt($('psAutoNet'), formatINR(net));
+
+  const previewEl = $('psLivePreview');
+  if(previewEl){
+    const compName = ($('psCompanyName') && $('psCompanyName').value.trim()) || _payrollCompanyMeta.name || 'KYK Technologies Pvt. Ltd.';
+    const compLoc = ($('psCompanyLocation') && $('psCompanyLocation').value.trim()) || _payrollCompanyMeta.location || 'Warangal, Telangana';
+    previewEl.innerHTML = renderPayslipCard({
+      employeeName: person ? person.name : 'Employee Name',
+      employeeCode: person ? person.employeeCode : 'KYK-000',
+      designation: person ? person.designation : 'Designation',
+      monthYear: monthYear || '2026-10',
+      payPeriod: pInfo.payPeriod,
+      paidDays: pInfo.paidDays,
+      lopDays: pInfo.lopDays,
+      companyName: compName,
+      companyLocation: compLoc,
+      basic, hra, allowances,
+      pf, professionalTax: profTax, advanceRecovery: adv, tax,
+      grossEarnings: gross, deductions: totalDed, netPay: net,
+    }, _payrollCompanyMeta, { showActions: false });
+  }
+}
+
+function _applyPersonToPayslipForm(person, existingSlip){
+  if(!person) return;
+  const st = person.salaryStructure || {};
+  const basic = existingSlip ? Number(existingSlip.basic || 0) : Number(st.basicSalary || person.basicSalary || 0);
+  const hra = existingSlip ? Number(existingSlip.hra || 0) : Number(st.hra || 0);
+  const allowances = existingSlip ? Number(existingSlip.allowances || 0) : Number((st.specialAllowance || 0) + (st.conveyance || 0));
+  const pf = existingSlip ? Number(existingSlip.pf || 0) : Number(st.pfDeduction || 0);
+  const profTax = existingSlip ? Number(existingSlip.professionalTax ?? 0) : Number(st.professionalTax ?? 0);
+  const adv = existingSlip ? Number(existingSlip.advanceRecovery || 0) : Number(st.advanceRecovery || 0);
+  const tax = existingSlip ? Number(existingSlip.tax || 0) : Number(st.taxDeduction || 0);
+  const lop = existingSlip ? Number(existingSlip.lopDays || 0) : 0;
+
+  if($('psEditSlipId')) $('psEditSlipId').value = existingSlip ? String(existingSlip.id) : '';
+  if($('psBasic')) $('psBasic').value = basic;
+  if($('psHra')) $('psHra').value = hra;
+  if($('psAllowances')) $('psAllowances').value = allowances;
+  if($('psPf')) $('psPf').value = pf;
+  if($('psProfTax')) $('psProfTax').value = profTax;
+  if($('psAdvance')) $('psAdvance').value = adv;
+  if($('psTax')) $('psTax').value = tax;
+  if($('psLopDays')) $('psLopDays').value = lop;
+  if($('psCompanyName') && existingSlip && existingSlip.companyName) $('psCompanyName').value = existingSlip.companyName;
+  if($('psCompanyLocation') && existingSlip && existingSlip.companyLocation) $('psCompanyLocation').value = existingSlip.companyLocation;
+  updatePayslipPreview();
+}
+
+function renderGeneratedPayslipsTable(){
+  const body = $('generatedPayslipsBody');
+  if(!body) return;
+  const monthF = ($('psFilterMonth') && $('psFilterMonth').value) || '';
+  const q = (($('psFilterSearch') && $('psFilterSearch').value) || '').trim().toLowerCase();
+
+  const rows = _payrollSlipsCache.filter(s => {
+    if(monthF && s.monthYear !== monthF) return false;
+    if(q){
+      const hay = `${s.employeeName||''} ${s.employeeCode||''} ${s.employeeEmail||''} ${s.designation||''}`.toLowerCase();
+      if(!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  body.innerHTML = '';
+  if(!rows.length){
+    body.innerHTML = '<tr><td colspan="9">No generated payslips found. Select an employee above to create one.</td></tr>';
+    return;
+  }
+  rows.forEach(s => {
+    const tr = document.createElement('tr');
+    const isPub = s.status === 'published';
+    const badge = isPub ? '<span class="badge badge-published">Published</span>' : '<span class="badge badge-pending">Draft</span>';
+    const pInfo = calcMonthPeriodInfo(s.monthYear, s.lopDays || 0);
+    const paidDays = s.paidDays != null ? s.paidDays : pInfo.paidDays;
+    const lopDays = s.lopDays != null ? s.lopDays : pInfo.lopDays;
+    tr.innerHTML = `
+      <td><b>${esc(s.employeeName || 'Staff')}</b><br/><small style="color:var(--steel-light);">${esc(s.designation || s.roleLabel || '')}</small></td>
+      <td>${esc(s.employeeCode || '—')}</td>
+      <td>${esc(s.payPeriod || s.monthYear)}<br/><small style="color:var(--steel-light);">${esc(s.monthYear)}</small></td>
+      <td>${paidDays} / ${lopDays}</td>
+      <td>${formatINR(s.grossEarnings)}</td>
+      <td>${formatINR(s.deductions)}</td>
+      <td><b>${formatINR(s.netPay)}</b></td>
+      <td>${badge}</td>
+      <td style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-outline btn-sm" onclick="viewPayslipModal(${s.id})">View / Print</button>
+        <button type="button" class="btn btn-outline btn-sm" onclick="editPayslipInStudio(${s.id})">Edit</button>
+        ${!isPub ? `<button type="button" class="btn btn-success btn-sm" onclick="publishSinglePayslip(${s.id})">Publish</button>` : ''}
+        <button type="button" class="btn btn-outline btn-sm" style="color:#f87171;border-color:rgba(248,113,113,0.4);" onclick="deleteSinglePayslip(${s.id})">Delete</button>
+      </td>
+    `;
+    body.appendChild(tr);
+  });
+}
+
+async function _submitPayslipGenerator(status){
+  const person = _getSelectedPayrollPerson();
+  if(!person){
+    setFormMsg($('psGenMsg'), 'Please select an employee or staff member first.', false);
+    return;
+  }
+  const monthYear = ($('psMonthYear') && $('psMonthYear').value) || '';
+  if(!monthYear){
+    setFormMsg($('psGenMsg'), 'Please select a pay month.', false);
+    return;
+  }
+  const payload = {
+    payslipId: ($('psEditSlipId') && $('psEditSlipId').value) || undefined,
+    staffKey: person.staffKey,
+    employeeId: person.employeeId,
+    employeeEmail: person.email,
+    monthYear,
+    lopDays: _numVal('psLopDays'),
+    basic: _numVal('psBasic'),
+    hra: _numVal('psHra'),
+    allowances: _numVal('psAllowances'),
+    pf: _numVal('psPf'),
+    professionalTax: _numVal('psProfTax'),
+    advanceRecovery: _numVal('psAdvance'),
+    tax: _numVal('psTax'),
+    companyName: ($('psCompanyName') && $('psCompanyName').value.trim()) || '',
+    companyLocation: ($('psCompanyLocation') && $('psCompanyLocation').value.trim()) || '',
+    saveAsDefault: Boolean($('psSaveDefault') && $('psSaveDefault').checked),
+    status,
+  };
+  try{
+    const res = await api('/payroll/payslips/generate', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)
+    });
+    if($('psEditSlipId') && res.payslip) $('psEditSlipId').value = String(res.payslip.id);
+    setFormMsg($('psGenMsg'), status === 'published' ? `Payslip generated & published to ${person.name}!` : `Draft payslip saved for ${person.name}.`, true);
+    await loadPayroll();
+  }catch(err){
+    setFormMsg($('psGenMsg'), err.message, false);
+  }
+}
+
+function editPayslipInStudio(slipId){
+  const slip = _payrollSlipsCache.find(s => s.id === slipId);
+  if(!slip) return;
+  const sel = $('psStaffSelect');
+  let person = _payrollStaffList.find(p =>
+    (slip.staffKey && p.staffKey === slip.staffKey) ||
+    (slip.employeeEmail && p.email === slip.employeeEmail.toLowerCase()) ||
+    (slip.employeeId && p.employeeId === slip.employeeId)
+  );
+  if(sel && person) sel.value = person.staffKey;
+  if($('psMonthYear') && slip.monthYear) $('psMonthYear').value = slip.monthYear;
+  _applyPersonToPayslipForm(person || {
+    staffKey: slip.staffKey || '',
+    name: slip.employeeName,
+    employeeCode: slip.employeeCode,
+    designation: slip.designation,
+    department: slip.department,
+    roleLabel: slip.roleLabel || 'Staff',
+  }, slip);
+  const studio = $('payslipStudioCard');
+  if(studio) studio.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function publishSinglePayslip(id){
+  try{
+    await api('/payroll/payslips/' + id + '/publish', { method: 'POST' });
+    loadPayroll();
+  }catch(e){ alert(e.message); }
+}
+
+async function deleteSinglePayslip(id){
+  if(!confirm('Delete this generated payslip?')) return;
+  try{
+    await api('/payroll/payslips/' + id, { method: 'DELETE' });
+    loadPayroll();
+  }catch(e){ alert(e.message); }
+}
+
 async function loadPayroll(){
   try{
-    const [runs, structures] = await Promise.all([
+    const [runs, structures, staffRes, slips] = await Promise.all([
       api('/payroll/runs'),
-      api('/payroll/salary-structures')
+      api('/payroll/salary-structures'),
+      api('/payroll/staff').catch(()=>({ staff: [], company: {} })),
+      api('/payroll/payslips').catch(()=>([])),
     ]);
 
+    _payrollStaffList = staffRes.staff || [];
+    _payrollCompanyMeta = staffRes.company || {};
+    _payrollSlipsCache = Array.isArray(slips) ? slips : [];
+
+    // Populate employee/staff selector preserving current selection
+    const sel = $('psStaffSelect');
+    if(sel){
+      const prevVal = sel.value;
+      sel.innerHTML = '<option value="">-- Select Employee / Staff --</option>';
+      _payrollStaffList.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.staffKey;
+        opt.textContent = `${p.name} (${p.employeeCode} • ${p.designation || p.roleLabel || 'Staff'})`;
+        sel.appendChild(opt);
+      });
+      if(prevVal && _payrollStaffList.some(p => p.staffKey === prevVal)){
+        sel.value = prevVal;
+      }
+    }
+
+    if($('psMonthYear') && !$('psMonthYear').value){
+      const now = new Date();
+      $('psMonthYear').value = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
+    }
+    if($('psCompanyName') && !$('psCompanyName').value && _payrollCompanyMeta.name){
+      $('psCompanyName').placeholder = _payrollCompanyMeta.name;
+    }
+    if($('psCompanyLocation') && !$('psCompanyLocation').value && _payrollCompanyMeta.location){
+      $('psCompanyLocation').placeholder = _payrollCompanyMeta.location;
+    }
+
+    if(!_payrollBound){
+      _payrollBound = true;
+      on('psStaffSelect', 'change', () => {
+        const person = _getSelectedPayrollPerson();
+        const myMonth = ($('psMonthYear') && $('psMonthYear').value) || '';
+        const existing = person ? _payrollSlipsCache.find(s =>
+          s.monthYear === myMonth && ((person.email && (s.employeeEmail||'').toLowerCase() === person.email) || s.staffKey === person.staffKey)
+        ) : null;
+        _applyPersonToPayslipForm(person, existing);
+      });
+      on('psMonthYear', 'change', () => {
+        const person = _getSelectedPayrollPerson();
+        const myMonth = ($('psMonthYear') && $('psMonthYear').value) || '';
+        if(person){
+          const existing = _payrollSlipsCache.find(s =>
+            s.monthYear === myMonth && ((person.email && (s.employeeEmail||'').toLowerCase() === person.email) || s.staffKey === person.staffKey)
+          );
+          if(existing) _applyPersonToPayslipForm(person, existing);
+          else {
+            if($('psEditSlipId')) $('psEditSlipId').value = '';
+            updatePayslipPreview();
+          }
+        } else {
+          updatePayslipPreview();
+        }
+      });
+      ['psLopDays','psBasic','psHra','psAllowances','psPf','psProfTax','psAdvance','psTax','psCompanyName','psCompanyLocation'].forEach(id => {
+        on(id, 'input', updatePayslipPreview);
+      });
+      on('psAutoSplitBtn', 'click', () => {
+        const basic = _numVal('psBasic');
+        if($('psHra')) $('psHra').value = Math.round(basic * 0.4);
+        if($('psAllowances')) $('psAllowances').value = Math.round(basic * 0.475);
+        if($('psPf')) $('psPf').value = Math.round(basic * 0.12);
+        if($('psProfTax')) $('psProfTax').value = basic > 0 ? 200 : 0;
+        if($('psTax')) $('psTax').value = 0;
+        updatePayslipPreview();
+      });
+      on('psClearBtn', 'click', () => {
+        if($('psEditSlipId')) $('psEditSlipId').value = '';
+        ['psBasic','psHra','psAllowances','psPf','psProfTax','psAdvance','psTax','psLopDays'].forEach(id => {
+          if($(id)) $(id).value = 0;
+        });
+        updatePayslipPreview();
+      });
+      on('psPublishBtn', 'click', () => _submitPayslipGenerator('published'));
+      on('psDraftBtn', 'click', () => _submitPayslipGenerator('draft'));
+      on('psPrintPreviewBtn', 'click', () => {
+        const target = $('psLivePreview') && $('psLivePreview').querySelector('.payslip-sheet');
+        printPayslipElement(target);
+      });
+      on('psFilterMonth', 'change', renderGeneratedPayslipsTable);
+      on('psFilterSearch', 'input', renderGeneratedPayslipsTable);
+      on('psFilterResetBtn', 'click', () => {
+        if($('psFilterMonth')) $('psFilterMonth').value = '';
+        if($('psFilterSearch')) $('psFilterSearch').value = '';
+        renderGeneratedPayslipsTable();
+      });
+    }
+
+    updatePayslipPreview();
+    renderGeneratedPayslipsTable();
+
     const stats = $('payrollStats');
-    if(stats && runs.length){
+    if(stats){
       const latest = runs[0];
       stats.innerHTML = '';
-      [
-        [`₹${Number(latest.totalNet||0).toLocaleString()}`, `Latest Net Payout (${latest.monthYear})`],
-        [`₹${Number(latest.totalGross||0).toLocaleString()}`, `Latest Gross Cost`],
-        [latest.employeeCount||0, 'Employees Paid'],
-        [latest.status.toUpperCase(), 'Run Status']
-      ].forEach(([v,l])=>{
+      const cards = latest ? [
+        [formatINR(latest.totalNet||0), `Latest Net Payout (${latest.monthYear})`],
+        [formatINR(latest.totalGross||0), `Latest Gross Cost`],
+        [_payrollStaffList.length || latest.employeeCount || 0, 'Total Staff & Employees'],
+        [_payrollSlipsCache.length, 'Generated Payslips']
+      ] : [
+        ['₹0', 'Latest Net Payout'],
+        ['₹0', 'Latest Gross Cost'],
+        [_payrollStaffList.length, 'Total Staff & Employees'],
+        [_payrollSlipsCache.length, 'Generated Payslips']
+      ];
+      cards.forEach(([v,l])=>{
         const d = document.createElement('div');
         d.className = 'stat-card glass-glow';
         d.innerHTML = `<b>${v}</b><span>${l}</span>`;
@@ -3252,9 +3838,9 @@ async function loadPayroll(){
         tr.innerHTML = `
           <td><b>${esc(r.monthYear)}</b></td>
           <td>${r.employeeCount} staff</td>
-          <td>₹${Number(r.totalGross||0).toLocaleString()}</td>
-          <td>₹${Number(r.totalDeductions||0).toLocaleString()}</td>
-          <td><b>₹${Number(r.totalNet||0).toLocaleString()}</b></td>
+          <td>${formatINR(r.totalGross||0)}</td>
+          <td>${formatINR(r.totalDeductions||0)}</td>
+          <td><b>${formatINR(r.totalNet||0)}</b></td>
           <td><span class="badge ${badgeClass}">${esc(r.status)}</span></td>
           <td>${actions}</td>
         `;
@@ -3269,13 +3855,13 @@ async function loadPayroll(){
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td><b>${esc(s.employeeName||'Staff')}</b></td>
-          <td>₹${Number(s.ctc||(s.grossSalary*12)||0).toLocaleString()}</td>
-          <td>₹${Number(s.basicSalary||0).toLocaleString()}</td>
-          <td>₹${Number(s.hra||0).toLocaleString()}</td>
-          <td>₹${Number((s.specialAllowance||0)+(s.conveyance||0)).toLocaleString()}</td>
-          <td>₹${Number(s.pfDeduction||0).toLocaleString()}</td>
-          <td>₹${Number(s.taxDeduction||0).toLocaleString()}</td>
-          <td><b>₹${Number(s.netSalary||0).toLocaleString()}</b></td>
+          <td>${formatINR(s.ctc||(s.grossSalary*12)||0)}</td>
+          <td>${formatINR(s.basicSalary||0)}</td>
+          <td>${formatINR(s.hra||0)}</td>
+          <td>${formatINR((s.specialAllowance||0)+(s.conveyance||0))}</td>
+          <td>${formatINR(s.pfDeduction||0)}</td>
+          <td>${formatINR(s.taxDeduction||0)}</td>
+          <td><b>${formatINR(s.netSalary||0)}</b></td>
         `;
         sBody.appendChild(tr);
       });
@@ -3284,10 +3870,10 @@ async function loadPayroll(){
     on('generatePayrollBtn', 'click', () => {
       const now = new Date();
       const defMonth = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
-      openHrmsModal('Run Monthly Payroll', `
+      openHrmsModal('Run Bulk Monthly Payroll', `
         <form id="payrollRunForm" style="display:flex;flex-direction:column;gap:12px;">
           <div class="field"><label>Pay Period (YYYY-MM) *</label><input type="month" id="prMonthYear" value="${defMonth}" required/></div>
-          <p style="font-size:0.85rem;color:var(--steel-light);">This computes CTC, Basic, HRA, Allowances, PF, and Tax deductions for all active employees across KYK Technologies branches.</p>
+          <p style="font-size:0.85rem;color:var(--steel-light);">This computes Basic, HRA, Allowances, PF, and Tax deductions for all active employees using their saved salary structures.</p>
           <button type="submit" class="btn btn-primary">Process &amp; Calculate Run</button>
           <div class="form-msg" id="prMsg"></div>
         </form>
@@ -3323,24 +3909,45 @@ async function publishPayrollRun(id){
   }catch(e){ alert(e.message); }
 }
 
-/* ── Module 5: My Payslips ── */
+/* ── Module 5: My Payslips (Shown identically to employees & all staff roles) ── */
 async function loadMyPayslips(){
   try{
     const slips = await api('/payslips/my');
+    const latestWrap = $('myLatestPayslipWrap');
     const tbody = $('myPayslipsBody');
     if(!tbody) return;
     tbody.innerHTML = '';
-    if(!slips.length){ tbody.innerHTML = '<tr><td colspan="7">No payslips published yet.</td></tr>'; return; }
+    if(!slips.length){
+      if(latestWrap) latestWrap.innerHTML = '';
+      tbody.innerHTML = '<tr><td colspan="7">No payslips published yet.</td></tr>';
+      return;
+    }
+
+    if(latestWrap){
+      try{
+        const latestDetail = await api('/payslips/' + slips[0].id);
+        latestWrap.innerHTML = renderPayslipCard(latestDetail.payslip, latestDetail.company || {}, {
+          showActions: true,
+          showClose: false,
+        });
+      }catch(_){
+        latestWrap.innerHTML = renderPayslipCard(slips[0], {}, { showActions: true, showClose: false });
+      }
+    }
+
     slips.forEach(s=>{
       const tr = document.createElement('tr');
+      const pInfo = calcMonthPeriodInfo(s.monthYear, s.lopDays || 0);
+      const paidDays = s.paidDays != null ? s.paidDays : pInfo.paidDays;
+      const lopDays = s.lopDays != null ? s.lopDays : pInfo.lopDays;
       tr.innerHTML = `
-        <td><b>${esc(s.monthYear)}</b></td>
-        <td>₹${Number(s.basic||0).toLocaleString()}</td>
-        <td>₹${Number((s.hra||0)+(s.allowances||0)).toLocaleString()}</td>
-        <td>₹${Number(s.deductions||(s.pf+s.tax)||0).toLocaleString()}</td>
-        <td><b style="color:var(--orange);">₹${Number(s.netPay||0).toLocaleString()}</b></td>
+        <td><b>${esc(s.payPeriod || s.monthYear)}</b><br/><small style="color:var(--steel-light);">${esc(s.monthYear)}</small></td>
+        <td>${paidDays} / ${lopDays}</td>
+        <td>${formatINR(s.grossEarnings||0)}</td>
+        <td>${formatINR(s.deductions||0)}</td>
+        <td><b style="color:var(--orange);">${formatINR(s.netPay||0)}</b></td>
         <td><span class="badge badge-published">Published</span></td>
-        <td><button class="btn btn-outline btn-sm" onclick="viewPayslipModal(${s.id})">View / Print Slip</button></td>
+        <td><button type="button" class="btn btn-outline btn-sm" onclick="viewPayslipModal(${s.id})">View / Print Slip</button></td>
       `;
       tbody.appendChild(tr);
     });
@@ -3350,63 +3957,11 @@ async function loadMyPayslips(){
 async function viewPayslipModal(slipId){
   try{
     const d = await api('/payslips/'+slipId);
-    const slip = d.payslip;
-    const comp = d.company || {};
-    const html = `
-      <div class="payslip-sheet">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #e2e8f0;padding-bottom:16px;margin-bottom:16px;">
-          <div>
-            <h2>${esc(comp.name || 'KYK Technologies Pvt Ltd')}</h2>
-            <p>${esc(comp.registrationNo || 'CIN: U72200TG2022PTC160000')} | Tax ID: ${esc(comp.taxId || 'AAACK9999K')}</p>
-            <p style="font-size:0.75rem;color:#64748b;">${esc(comp.website || 'https://kyktechnologies.com')} &bull; ${esc(comp.phone || '+91 870 245 0000')}</p>
-          </div>
-          <div style="text-align:right;">
-            <span class="badge badge-published" style="font-size:0.85rem;padding:4px 10px;">SALARY SLIP</span>
-            <div style="font-weight:700;margin-top:6px;font-size:1.1rem;color:#0f172a;">${esc(slip.monthYear)}</div>
-          </div>
-        </div>
-        <div class="payslip-meta-grid">
-          <div><b>Employee Name:</b> ${esc(slip.employeeName)}</div>
-          <div><b>Employee Code:</b> ${esc(slip.employeeCode || 'KYK-001')}</div>
-          <div><b>Department:</b> ${esc(slip.department || 'Engineering')}</div>
-          <div><b>Designation:</b> ${esc(slip.designation || 'Staff')}</div>
-          <div><b>Email:</b> ${esc(slip.employeeEmail || '')}</div>
-          <div><b>Pay Status:</b> ${esc(slip.status || 'Published').toUpperCase()}</div>
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-          <div>
-            <h4 style="margin:0 0 8px;color:#0f172a;font-size:0.9rem;border-bottom:1px solid #cbd5e1;padding-bottom:4px;">EARNINGS (INR)</h4>
-            <table style="width:100%;font-size:0.85rem;">
-              <tr><td>Basic Salary</td><td style="text-align:right;font-weight:600;">₹${Number(slip.basic || 0).toLocaleString()}</td></tr>
-              <tr><td>House Rent Allowance (HRA)</td><td style="text-align:right;font-weight:600;">₹${Number(slip.hra || 0).toLocaleString()}</td></tr>
-              <tr><td>Special / Travel Allowance</td><td style="text-align:right;font-weight:600;">₹${Number(slip.allowances || 0).toLocaleString()}</td></tr>
-              ${slip.bonus ? `<tr><td>Performance Bonus</td><td style="text-align:right;font-weight:600;">₹${Number(slip.bonus).toLocaleString()}</td></tr>` : ''}
-              <tr style="border-top:1.5px solid #cbd5e1;font-weight:700;"><td>Total Gross Earnings</td><td style="text-align:right;color:#0f172a;">₹${Number(slip.grossEarnings || (slip.basic + slip.hra + slip.allowances)).toLocaleString()}</td></tr>
-            </table>
-          </div>
-          <div>
-            <h4 style="margin:0 0 8px;color:#0f172a;font-size:0.9rem;border-bottom:1px solid #cbd5e1;padding-bottom:4px;">DEDUCTIONS (INR)</h4>
-            <table style="width:100%;font-size:0.85rem;">
-              <tr><td>Provident Fund (PF)</td><td style="text-align:right;font-weight:600;">₹${Number(slip.pf || 0).toLocaleString()}</td></tr>
-              <tr><td>Income Tax / TDS</td><td style="text-align:right;font-weight:600;">₹${Number(slip.tax || 0).toLocaleString()}</td></tr>
-              <tr><td>Professional Tax</td><td style="text-align:right;font-weight:600;">₹200</td></tr>
-              <tr style="border-top:1.5px solid #cbd5e1;font-weight:700;"><td>Total Deductions</td><td style="text-align:right;color:#e11d48;">₹${Number((slip.deductions || (slip.pf + slip.tax)) + 200).toLocaleString()}</td></tr>
-            </table>
-          </div>
-        </div>
-        <div class="payslip-net">
-          <div>
-            <span style="font-size:0.8rem;text-transform:uppercase;color:#475569;letter-spacing:0.04em;">Net Take-Home Salary</span>
-            <div style="font-size:0.75rem;color:#64748b;">Direct Bank Transfer &bull; Confidential</div>
-          </div>
-          <b>₹${Number(slip.netPay || 0).toLocaleString()}</b>
-        </div>
-        <div style="margin-top:24px;display:flex;justify-content:flex-end;gap:12px;">
-          <button class="btn btn-outline print-btn" onclick="window.print()">🖨️ Print / Download PDF</button>
-          <button class="btn btn-primary print-btn" onclick="closeHrmsModal()">Close</button>
-        </div>
-      </div>
-    `;
+    const html = renderPayslipCard(d.payslip || {}, d.company || {}, {
+      showActions: true,
+      showClose: true,
+      printTarget: true,
+    });
     openHrmsModal('Salary Payslip', html, true);
   }catch(e){ alert(e.message); }
 }
