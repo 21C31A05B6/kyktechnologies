@@ -353,6 +353,14 @@
                   placeholder="e.g. employee@kyktechnologies.com" /></div>
             </div>
 
+            <div class="field">
+              <label>Employee ID <span style="color:var(--steel);font-size:.72rem;">(auto-generated if blank)</span></label>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input id="uEmpCode" placeholder="e.g. KYK-001" style="flex:1;min-width:0;" />
+                <button type="button" class="btn btn-outline btn-sm" id="uEmpCodeAutoBtn" style="white-space:nowrap;">+ Auto ID</button>
+              </div>
+            </div>
+
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
               <div class="field"><label>Password <span style="color:var(--steel);font-size:.72rem;">(min 8 chars; blank
                     to keep)</span></label>
@@ -448,6 +456,7 @@
         <table>
           <thead>
             <tr>
+              <th>Employee ID</th>
               <th>Name</th>
               <th>Email</th>
               <th>Role</th>
@@ -598,7 +607,7 @@
   </div>
 
   <script src="/js/main.js?v=20261124-nav-v2" defer></script>
-  <script src="/js/dash-common.js?v=20261208-v44"></script>
+  <script src="/js/dash-common.js?v=20261208-v45"></script>
 </body>
 
 </html>

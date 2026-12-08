@@ -581,5 +581,57 @@ def test_13_individual_payslip_generator_and_role_access(client):
     assert del_res.status_code == 200
 
 
+def test_14_custom_employee_id_crud_and_sync(client):
+    admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    email = "empid.test@kyktechnologies.com"
+
+    # 1. Create employee via /api/admin/users with explicit employeeCode
+    create_res = client.post("/api/admin/users", headers=admin_headers, json={
+        "name": "Meera Shah",
+        "email": email,
+        "password": "Password@123",
+        "role": "employee",
+        "employeeCode": "EMP-047",
+        "department": "Operations",
+        "designation": "Operations Executive",
+        "basicSalary": 32000,
+    })
+    assert create_res.status_code == 201, create_res.get_data(as_text=True)
+    created = create_res.get_json()
+    assert created["employeeCode"] == "EMP-047"
+    uid = created["id"]
+
+    # Duplicate employeeCode must be rejected
+    dup_res = client.post("/api/admin/users", headers=admin_headers, json={
+        "name": "Duplicate Code",
+        "email": "empid.dup@kyktechnologies.com",
+        "password": "Password@123",
+        "role": "employee",
+        "employeeCode": "EMP-047",
+    })
+    assert dup_res.status_code == 400
+
+    # Payroll staff and user list both reflect EMP-047
+    staff = client.get("/api/payroll/staff", headers=admin_headers).get_json()["staff"]
+    meera = next(s for s in staff if s["email"] == email)
+    assert meera["employeeCode"] == "EMP-047"
+
+    # 2. Update employeeCode via PUT /api/admin/users/<id>
+    upd_res = client.put(f"/api/admin/users/{uid}", headers=admin_headers, json={
+        "employeeCode": "EMP-147",
+    })
+    assert upd_res.status_code == 200
+    assert upd_res.get_json()["employeeCode"] == "EMP-147"
+
+    emp_token, _ = login(client, email, "Password@123")
+    prof_res = client.get("/api/profile", headers={"Authorization": f"Bearer {emp_token}"})
+    assert prof_res.status_code == 200
+    assert prof_res.get_json()["employeeCode"] == "EMP-147"
+
+    # Cleanup
+    assert client.delete(f"/api/admin/users/{uid}?hard=true", headers=admin_headers).status_code == 200
+
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])

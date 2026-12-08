@@ -248,11 +248,21 @@ def register_hrms_routes(app, deps):
         if existing:
             return error("An employee record with this email already exists.")
 
-        # Generate Employee Code
-        all_emps = db.read("employees")
+        # Generate or validate Employee Code
+        all_emps = db.read("employees") or []
+        used_codes = {
+            (e.get("employeeCode") or "").strip().upper()
+            for e in all_emps
+            if e.get("employeeCode")
+        }
         code = clean(data.get("employeeCode", ""), 50)
+        if code and code.upper() in used_codes:
+            return error(f"Employee ID '{code}' is already in use.", 409)
         if not code:
-            code = f"KYK-{len(all_emps) + 1:03d}"
+            n = max(len(all_emps) + 1, 1)
+            while f"KYK-{n:03d}" in used_codes:
+                n += 1
+            code = f"KYK-{n:03d}"
 
         basic_salary = int(data.get("basicSalary") or 50000)
         emp_data = {
@@ -341,6 +351,7 @@ def register_hrms_routes(app, deps):
                 db.insert("admins", {
                     "name": name,
                     "email": email,
+                    "employeeCode": code,
                     "passwordHash": hash_password(user_pwd),
                     "role": role if role in ROLES else "employee",
                     "status": "active",
@@ -401,6 +412,25 @@ def register_hrms_routes(app, deps):
                   "shiftName", "qualifications", "bankName", "accountNumber", "ifscSwift", "panTaxId"]:
             if k in data:
                 patch[k] = clean(data[k], 255)
+
+        if "employeeCode" in data:
+            new_code = clean(data.get("employeeCode", ""), 50)
+            if new_code:
+                conflict = next(
+                    (
+                        e for e in (db.read("employees") or [])
+                        if e.get("id") != emp_id and (e.get("employeeCode") or "").strip().upper() == new_code.upper()
+                    ),
+                    None,
+                )
+                if conflict:
+                    return error(f"Employee ID '{new_code}' is already assigned to another employee.", 409)
+                patch["employeeCode"] = new_code
+                emp_email = (emp.get("email") or "").strip().lower()
+                if emp_email:
+                    adm_match = next((a for a in (db.read("admins") or []) if (a.get("email") or "").strip().lower() == emp_email), None)
+                    if adm_match:
+                        db.update("admins", adm_match["id"], {"employeeCode": new_code})
 
         if "skills" in data:
             patch["skills"] = data["skills"] if isinstance(data["skills"], list) else [s.strip() for s in str(data["skills"]).split(",") if s.strip()]
@@ -1611,8 +1641,16 @@ def register_hrms_routes(app, deps):
         desig = clean(data.get("designation", cand.get("jobTitle", "Software Engineer")), 100)
         salary = int(data.get("basicSalary") or 55000)
 
-        all_emps = db.read("employees")
-        code = f"KYK-{len(all_emps) + 1:03d}"
+        all_emps = db.read("employees") or []
+        used_codes = {(e.get("employeeCode") or "").strip().upper() for e in all_emps if e.get("employeeCode")}
+        code = clean(data.get("employeeCode", ""), 50)
+        if code and code.upper() in used_codes:
+            return error(f"Employee ID '{code}' is already in use.", 409)
+        if not code:
+            n = max(len(all_emps) + 1, 1)
+            while f"KYK-{n:03d}" in used_codes:
+                n += 1
+            code = f"KYK-{n:03d}"
 
         emp = db.insert("employees", {
             "employeeCode": code,

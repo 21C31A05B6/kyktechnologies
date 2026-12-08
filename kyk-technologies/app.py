@@ -2904,9 +2904,12 @@ def workpulse_profile():
     user = db.find("admins", request.admin["id"])
     if not user:
         return error("Profile not found.", 404)
+    email_l = (user.get("email") or "").strip().lower()
+    emp = next((e for e in (db.read("employees") or []) if (e.get("email") or "").strip().lower() == email_l), None)
+    emp_code = (emp.get("employeeCode") if emp else "") or user.get("employeeCode", "")
     reports = [r for r in db.read("daily_reports") if r.get("adminId") == user.get("id")]
     return jsonify({k: user.get(k) for k in ("id", "name", "email", "role", "department", "designation", "phone", "joiningDate", "shift", "status", "createdAt")} |
-                   {"totalReports": len(reports), "reportsThisMonth": len([r for r in reports if r.get("date", "").startswith(_now_local().strftime("%Y-%m"))])})
+                   {"employeeCode": emp_code, "totalReports": len(reports), "reportsThisMonth": len([r for r in reports if r.get("date", "").startswith(_now_local().strftime("%Y-%m"))])})
 
 
 @app.put("/api/profile")
@@ -3209,7 +3212,7 @@ def _format_admin_user_payload(u, emp_by_email=None):
         "joiningDate": u.get("joiningDate", "") or (emp.get("joiningDate", "") if emp else ""),
         "status": u.get("status", "active"),
         "shift": u.get("shift", "morning") or (emp.get("shift", "morning") if emp else "morning"),
-        "employeeCode": emp.get("employeeCode", "") if emp else "",
+        "employeeCode": (emp.get("employeeCode") if emp else "") or u.get("employeeCode", ""),
         "employmentType": u.get("employmentType", "") or (emp.get("employmentType", "") if emp else ""),
         "basicSalary": u.get("basicSalary") if u.get("basicSalary") is not None else (emp.get("basicSalary") if emp else None),
         "createdAt": u.get("createdAt", ""),
@@ -3270,6 +3273,44 @@ def admin_get_user_details(user_id):
     })
 
 
+def _next_available_emp_code():
+    used = {
+        (e.get("employeeCode") or "").strip().upper()
+        for e in (db.read("employees") or [])
+        if e.get("employeeCode")
+    } | {
+        (a.get("employeeCode") or "").strip().upper()
+        for a in (db.read("admins") or [])
+        if a.get("employeeCode")
+    }
+    n = max(len(db.read("employees") or []) + 1, 1)
+    while f"KYK-{n:03d}" in used:
+        n += 1
+    return f"KYK-{n:03d}"
+
+
+def _emp_code_in_use(code, exclude_email="", exclude_admin_id=None, exclude_emp_id=None):
+    code_u = (code or "").strip().upper()
+    if not code_u:
+        return False
+    ex_em = (exclude_email or "").strip().lower()
+    for e in (db.read("employees") or []):
+        if exclude_emp_id is not None and e.get("id") == exclude_emp_id:
+            continue
+        if ex_em and (e.get("email") or "").strip().lower() == ex_em:
+            continue
+        if (e.get("employeeCode") or "").strip().upper() == code_u:
+            return True
+    for a in (db.read("admins") or []):
+        if exclude_admin_id is not None and a.get("id") == exclude_admin_id:
+            continue
+        if ex_em and (a.get("email") or "").strip().lower() == ex_em:
+            continue
+        if (a.get("employeeCode") or "").strip().upper() == code_u:
+            return True
+    return False
+
+
 @app.post("/api/admin/users")
 @role_required()
 def admin_create_user():
@@ -3280,6 +3321,7 @@ def admin_create_user():
     role     = clean(data.get("role","viewer"), 40)
     shift    = clean(data.get("shift", "morning"), 20).lower() or "morning"
     emp_type = clean(data.get("employmentType", ""), 40) or "Full-time"
+    emp_code = clean(data.get("employeeCode", ""), 50)
     basic_sal_raw = data.get("basicSalary")
     try:
         basic_salary = max(0, float(basic_sal_raw)) if basic_sal_raw not in (None, "") else 50000
@@ -3293,11 +3335,16 @@ def admin_create_user():
         return error("Password must be at least 8 characters.")
     if any(u.get("email","").lower() == email for u in db.read("admins")):
         return error("An admin account with that email already exists.")
+    if emp_code and _emp_code_in_use(emp_code):
+        return error(f"Employee ID '{emp_code}' is already assigned to another user.")
+    if not emp_code and role in _ACCOUNT_STAFF_EMPLOYEE_ROLES:
+        emp_code = _next_available_emp_code()
     user = db.insert("admins", {
         "name":         name,
         "email":        email,
         "passwordHash": hash_password(password),
         "role":         role,
+        "employeeCode": emp_code,
         "department":   clean(data.get("department", ""), 120),
         "designation":   clean(data.get("designation", ""), 120),
         "phone":         clean(data.get("phone", ""), 50),
@@ -3312,12 +3359,11 @@ def admin_create_user():
         matching_emp = next((e for e in (db.read("employees") or []) if e.get("email","").lower() == email), None)
         if matching_emp:
             emp_patch = {}
-            for k in ("name", "department", "designation", "phone", "joiningDate", "status", "shift", "employmentType", "basicSalary"):
+            for k in ("name", "department", "designation", "phone", "joiningDate", "status", "shift", "employmentType", "basicSalary", "employeeCode"):
                 if user.get(k) not in (None, ""): emp_patch[k] = user[k]
             if emp_patch: db.update("employees", matching_emp["id"], emp_patch)
         else:
-            all_emps = db.read("employees") or []
-            code = f"KYK-{len(all_emps) + 1:03d}"
+            code = emp_code or _next_available_emp_code()
             db.insert("employees", {
                 "employeeCode": code,
                 "name": name,
@@ -3325,7 +3371,7 @@ def admin_create_user():
                 "phone": clean(data.get("phone", ""), 50),
                 "department": clean(data.get("department", ""), 120) or "General",
                 "designation": clean(data.get("designation", ""), 120) or role.replace("_", " ").title(),
-                "joiningDate": clean(data.get("joiningDate", ""), 10) or _today_iso(),
+                "joiningDate": clean(data.get("joiningDate", ""), 10) or _today_ist(),
                 "status": clean(data.get("status", "active"), 30) or "active",
                 "employmentType": emp_type,
                 "basicSalary": basic_salary,
@@ -3333,7 +3379,7 @@ def admin_create_user():
             })
     _invalidate_account_caches(user_id=user["id"], emails=[email])
     audit(request.admin, "user_created", f"{email} ({role})")
-    return jsonify({"id": user["id"], "name": name, "email": email, "role": role}), 201
+    return jsonify({"id": user["id"], "name": name, "email": email, "role": role, "employeeCode": emp_code}), 201
 
 
 @app.put("/api/admin/users/<int:user_id>")
@@ -3376,6 +3422,11 @@ def admin_update_user(user_id):
     for field, limit in (("department", 120), ("designation", 120), ("phone", 50), ("joiningDate", 10), ("status", 30), ("employmentType", 40)):
         if field in data:
             patch[field] = clean(data[field], limit)
+    if "employeeCode" in data:
+        new_code = clean(data["employeeCode"], 50)
+        if new_code and _emp_code_in_use(new_code, exclude_email=old_email, exclude_admin_id=user_id):
+            return error(f"Employee ID '{new_code}' is already assigned to another user.", 409)
+        patch["employeeCode"] = new_code
     if "basicSalary" in data and data["basicSalary"] not in (None, ""):
         try:
             patch["basicSalary"] = max(0, float(data["basicSalary"]))
@@ -3404,21 +3455,22 @@ def admin_update_user(user_id):
     target_role = updated.get("role", user.get("role", "viewer"))
     if matching_emp:
         emp_sync = {}
-        for fld in ("name", "email", "department", "designation", "phone", "joiningDate", "status", "shift", "employmentType", "basicSalary"):
+        for fld in ("name", "email", "department", "designation", "phone", "joiningDate", "status", "shift", "employmentType", "basicSalary", "employeeCode"):
             if fld in patch:
+                if fld == "employeeCode" and not patch[fld]:
+                    continue
                 emp_sync[fld] = patch[fld]
         if emp_sync:
             db.update("employees", matching_emp["id"], emp_sync)
     elif target_role in _ACCOUNT_STAFF_EMPLOYEE_ROLES:
-        all_emps = db.read("employees") or []
         db.insert("employees", {
-            "employeeCode": f"KYK-{len(all_emps) + 1:03d}",
+            "employeeCode": patch.get("employeeCode") or updated.get("employeeCode") or _next_available_emp_code(),
             "name": updated.get("name", ""),
             "email": target_email,
             "phone": updated.get("phone", ""),
             "department": updated.get("department", "") or "General",
             "designation": updated.get("designation", "") or target_role.replace("_", " ").title(),
-            "joiningDate": updated.get("joiningDate", "") or _today_iso(),
+            "joiningDate": updated.get("joiningDate", "") or _today_ist(),
             "status": updated.get("status", "active") or "active",
             "employmentType": updated.get("employmentType", "") or "Full-time",
             "basicSalary": updated.get("basicSalary") if updated.get("basicSalary") is not None else 50000,

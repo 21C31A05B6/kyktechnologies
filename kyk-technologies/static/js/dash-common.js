@@ -618,14 +618,15 @@ function ensureRolePanels(tabs){
   const main=document.querySelector('.main-content'); if(!main) return;
   const panels={
     employees:`
-      <div class="panel-header-row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+      <div class="panel-header-row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
         <h3>Employee Directory</h3>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="empDirAddBtn">+ Add Employee</button>
           <a href="/api/reports/export/employees" class="btn btn-outline btn-sm" download>📥 Export CSV</a>
         </div>
       </div>
       <div class="toolbar"><input id="employeeSearch" placeholder="Search name, email, department, code…"/><button class="btn btn-outline" id="employeeRefresh">Refresh</button></div>
-      <table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Department</th><th>Status</th></tr></thead><tbody id="employeesBody"></tbody></table>`,
+      <table><thead><tr><th>Employee ID</th><th>Name</th><th>Email</th><th>Role / Designation</th><th>Department</th><th>Status</th></tr></thead><tbody id="employeesBody"></tbody></table>`,
     departments:`
       <div class="panel-header-row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
         <h3>Departments, Designations &amp; Shifts</h3>
@@ -2092,32 +2093,57 @@ function openNewEmployeeModal(){
 }
 on('openNewEmployeeBtn', 'click', openNewEmployeeModal);
 
+let _adminUsersCache = [];
+function computeNextEmployeeCode(rows = []){
+  const used = new Set();
+  let maxNum = 0;
+  (rows || []).forEach(r => {
+    const code = String(r && r.employeeCode || '').trim().toUpperCase();
+    if(!code) return;
+    used.add(code);
+    const m = code.match(/^KYK-(\d+)$/);
+    if(m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+  });
+  let n = Math.max(maxNum + 1, (rows || []).length + 1, 1);
+  while(used.has(`KYK-${String(n).padStart(3,'0')}`)) n += 1;
+  return `KYK-${String(n).padStart(3,'0')}`;
+}
+
+on('uEmpCodeAutoBtn', 'click', async () => {
+  try{
+    if(!_adminUsersCache.length) _adminUsersCache = await api('/admin/users').catch(()=>[]);
+  }catch(_){}
+  if($('uEmpCode')) $('uEmpCode').value = computeNextEmployeeCode(_adminUsersCache);
+});
+
 async function loadUsers(){
   const tbody=$('usersBody'); if(!tbody) return;
   const users=await api('/admin/users');
+  _adminUsersCache = Array.isArray(users) ? users : [];
   tbody.innerHTML='';
-  if(!users.length){tbody.innerHTML='<tr><td colspan="8" style="color:var(--steel)">No users.</td></tr>';return;}
+  if(!users.length){tbody.innerHTML='<tr><td colspan="9" style="color:var(--steel)">No users.</td></tr>';return;}
   users.forEach(u=>{
     const tr=document.createElement('tr');
-    tr.innerHTML='<td></td><td></td><td></td><td></td><td></td><td></td><td></td><td style="white-space:nowrap;"></td>';
-    tr.cells[0].textContent=u.name||'—';
-    tr.cells[1].textContent=u.email||'—';
+    tr.innerHTML='<td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td style="white-space:nowrap;"></td>';
+    tr.cells[0].innerHTML = u.employeeCode ? `<span class="badge" style="background:rgba(122,180,255,.12);color:#93c5fd;">${esc(u.employeeCode)}</span>` : '<span style="color:var(--steel);">—</span>';
+    tr.cells[1].textContent=u.name||'—';
+    tr.cells[2].textContent=u.email||'—';
     const rb=document.createElement('span'); rb.className='badge role-'+(u.role||'viewer'); rb.textContent=(u.role||'viewer').replace(/_/g,' ');
-    tr.cells[2].appendChild(rb);
+    tr.cells[3].appendChild(rb);
     const deptInfo = u.department ? (u.department + (u.designation ? ' · ' + u.designation : '')) : (u.designation || '—');
-    tr.cells[3].textContent = deptInfo;
-    tr.cells[4].textContent = u.phone || '—';
+    tr.cells[4].textContent = deptInfo;
+    tr.cells[5].textContent = u.phone || '—';
     const stBadge = document.createElement('span');
     stBadge.className = 'badge ' + (u.status === 'inactive' ? 'badge-inactive' : 'badge-active');
     stBadge.textContent = u.status || 'active';
-    tr.cells[5].appendChild(stBadge);
+    tr.cells[6].appendChild(stBadge);
     const passwordStatus=document.createElement('span'); passwordStatus.className='badge'; passwordStatus.textContent=u.passwordSet?'Protected':'Not set';
-    tr.cells[6].appendChild(passwordStatus);
+    tr.cells[7].appendChild(passwordStatus);
     const editBtn=document.createElement('button'); editBtn.className='small-btn'; editBtn.textContent='Edit';
     editBtn.addEventListener('click',()=>editUser(u));
     const delBtn=document.createElement('button'); delBtn.className='small-btn danger'; delBtn.textContent='Delete'; delBtn.style.marginLeft='4px';
     delBtn.addEventListener('click',()=>deleteUser(u.id,u.email));
-    tr.cells[7].append(editBtn,delBtn);
+    tr.cells[8].append(editBtn,delBtn);
     tbody.appendChild(tr);
   });
 }
@@ -2127,6 +2153,7 @@ function editUser(u){
   $('userEditId').value=u.id;
   $('uName').value=u.name||'';
   $('uEmail').value=u.email||'';
+  if($('uEmpCode')) $('uEmpCode').value=u.employeeCode||'';
   $('uPassword').value='';
   $('uRole').value=u.role||'viewer';
   if($('uPhone')) $('uPhone').value=u.phone||'';
@@ -2157,6 +2184,7 @@ function resetUserForm(){
   const f=$('userForm'); if(!f) return;
   f.reset();
   $('userEditId').value='';
+  if($('uEmpCode')) $('uEmpCode').value='';
   if($('uPhone')) $('uPhone').value='';
   if($('uDept')) $('uDept').value='';
   if($('uDesig')) $('uDesig').value='';
@@ -2287,6 +2315,7 @@ on('userForm','submit',async e=>{
     name:$('uName').value,
     email:$('uEmail').value,
     role:$('uRole').value,
+    employeeCode:$('uEmpCode')?$('uEmpCode').value.trim():'',
     phone:$('uPhone')?$('uPhone').value:'',
     department:$('uDept')?$('uDept').value:'',
     designation:$('uDesig')?$('uDesig').value:'',
@@ -2814,27 +2843,155 @@ on('reviewSaveBtn','click',async()=>{
 });
 
 /* ────── WORKPULSE DIRECTORY / PERFORMANCE / SETTINGS / PROFILE ────── */
+let _empDirCache = [];
 async function loadEmployees(){
   const tbody=$('employeesBody'); if(!tbody) return;
   try{
     const q=encodeURIComponent($('employeeSearch')?.value||'');
-    const rows=await api('/admin/employees?q='+q);
+    const res=await api('/admin/employees?q='+q);
+    const rows = Array.isArray(res) ? res : (res.employees || []);
+    _empDirCache = rows;
     tbody.innerHTML='';
-    if(!rows.length){tbody.innerHTML='<tr><td colspan="5">No employees found.</td></tr>';return;}
+    if(!rows.length){tbody.innerHTML='<tr><td colspan="6">No employees found.</td></tr>';return;}
     rows.forEach(u=>{
-      const tr=document.createElement('tr'); tr.innerHTML='<td></td><td></td><td></td><td></td><td></td>';
-      const nameButton=document.createElement('button'); nameButton.type='button'; nameButton.className='small-btn'; nameButton.textContent=u.name||'—'; nameButton.addEventListener('click',()=>showEmployeeDetails(u)); tr.cells[0].appendChild(nameButton); tr.cells[1].textContent=u.email||'—';
-      tr.cells[2].textContent=(u.role||'').replace(/_/g,' '); tr.cells[3].textContent=u.department||'—';
-      tr.cells[4].textContent=u.status||'active'; tbody.appendChild(tr);
+      const tr=document.createElement('tr'); tr.innerHTML='<td></td><td></td><td></td><td></td><td></td><td></td>';
+      tr.cells[0].innerHTML = u.employeeCode ? `<span class="badge" style="background:rgba(122,180,255,.12);color:#93c5fd;">${esc(u.employeeCode)}</span>` : '—';
+      const nameButton=document.createElement('button'); nameButton.type='button'; nameButton.className='small-btn'; nameButton.textContent=u.name||'—'; nameButton.addEventListener('click',()=>showEmployeeDetails(u)); tr.cells[1].appendChild(nameButton);
+      tr.cells[2].textContent=u.email||'—';
+      tr.cells[3].textContent=u.designation || (u.role||'employee').replace(/_/g,' ');
+      tr.cells[4].textContent=u.department||'—';
+      tr.cells[5].textContent=u.status||'active';
+      tbody.appendChild(tr);
     });
   }catch(e){console.warn(e);}
 }
+
+function openEmployeeDirectoryFormModal(emp = null){
+  const isEdit = Boolean(emp && emp.id);
+  openHrmsModal(isEdit ? `Edit Employee · ${esc(emp.name)}` : 'Add Employee', `
+    <form id="empDirForm" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field"><label>Full Name *</label><input id="edName" value="${esc(emp?.name||'')}" required/></div>
+        <div class="field"><label>Email *</label><input id="edEmail" type="email" value="${esc(emp?.email||'')}" ${isEdit?'disabled':''} required/></div>
+      </div>
+      <div class="field">
+        <label>Employee ID <span style="color:var(--steel);font-size:.72rem;">(auto-generated if blank)</span></label>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input id="edEmpCode" value="${esc(emp?.employeeCode||'')}" placeholder="e.g. KYK-001" style="flex:1;min-width:0;" />
+          <button type="button" class="btn btn-outline btn-sm" id="edEmpCodeAutoBtn" style="white-space:nowrap;">+ Auto ID</button>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field"><label>Department</label><input id="edDept" value="${esc(emp?.department||'Software & Web Services')}" /></div>
+        <div class="field"><label>Designation</label><input id="edDesig" value="${esc(emp?.designation||'Software Engineer')}" /></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field"><label>Phone</label><input id="edPhone" value="${esc(emp?.phone||'')}" placeholder="+91 ..." /></div>
+        <div class="field"><label>Basic Salary (₹)</label><input id="edSalary" type="number" min="0" value="${emp?.basicSalary!=null?emp.basicSalary:50000}" /></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field"><label>Employment Type</label>
+          <select id="edEmpType">
+            <option value="Full-time" ${(emp?.employmentType||'Full-time')==='Full-time'?'selected':''}>Full-time</option>
+            <option value="Part-time" ${emp?.employmentType==='Part-time'?'selected':''}>Part-time</option>
+            <option value="Contract" ${emp?.employmentType==='Contract'?'selected':''}>Contract</option>
+            <option value="Intern" ${emp?.employmentType==='Intern'?'selected':''}>Intern</option>
+            <option value="C2C" ${emp?.employmentType==='C2C'?'selected':''}>C2C</option>
+            <option value="W2" ${emp?.employmentType==='W2'?'selected':''}>W2</option>
+            <option value="OPT" ${emp?.employmentType==='OPT'?'selected':''}>OPT</option>
+          </select>
+        </div>
+        ${isEdit ? `<div class="field"><label>Status</label>
+          <select id="edStatus">
+            <option value="active" ${(emp?.status||'active')==='active'?'selected':''}>active</option>
+            <option value="inactive" ${emp?.status==='inactive'?'selected':''}>inactive</option>
+            <option value="on_leave" ${emp?.status==='on_leave'?'selected':''}>on_leave</option>
+          </select>
+        </div>` : `<div class="field"><label>Joining Date</label><input id="edJoinDate" type="date" value="${new Date().toISOString().slice(0,10)}" /></div>`}
+      </div>
+      ${isEdit ? '' : `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field"><label>Portal Role</label>
+          <select id="edRole">
+            <option value="employee" selected>Employee</option>
+            <option value="team_lead">Team Lead</option>
+            <option value="hr_manager">HR Manager</option>
+            <option value="recruiter">Recruiter</option>
+            <option value="content_manager">Content Manager</option>
+          </select>
+        </div>
+        <div class="field"><label>Initial Password</label><input id="edPass" value="Welcome@12345" minlength="8" /></div>
+      </div>`}
+      <button type="submit" class="btn btn-primary">${isEdit ? 'Save Employee Changes' : 'Create Employee'}</button>
+      <div class="form-msg" id="edMsg"></div>
+    </form>
+  `);
+  on('edEmpCodeAutoBtn', 'click', () => {
+    if($('edEmpCode')) $('edEmpCode').value = computeNextEmployeeCode(_empDirCache);
+  });
+  $('empDirForm').addEventListener('submit', async(e) => {
+    e.preventDefault();
+    try{
+      if(isEdit){
+        await api('/admin/employees/' + emp.id, {
+          method: 'PUT',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({
+            name: $('edName').value.trim(),
+            employeeCode: $('edEmpCode').value.trim(),
+            department: $('edDept').value.trim(),
+            designation: $('edDesig').value.trim(),
+            phone: $('edPhone').value.trim(),
+            basicSalary: Number($('edSalary').value || 0),
+            employmentType: $('edEmpType').value,
+            status: $('edStatus') ? $('edStatus').value : 'active',
+          })
+        });
+      } else {
+        await api('/admin/employees', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({
+            name: $('edName').value.trim(),
+            email: $('edEmail').value.trim(),
+            employeeCode: $('edEmpCode').value.trim(),
+            department: $('edDept').value.trim(),
+            designation: $('edDesig').value.trim(),
+            phone: $('edPhone').value.trim(),
+            basicSalary: Number($('edSalary').value || 50000),
+            employmentType: $('edEmpType').value,
+            joiningDate: $('edJoinDate') ? $('edJoinDate').value : '',
+            role: $('edRole') ? $('edRole').value : 'employee',
+            userPassword: $('edPass') ? $('edPass').value : 'Welcome@12345',
+            createUser: true,
+          })
+        });
+      }
+      setFormMsg($('edMsg'), isEdit ? 'Employee updated.' : 'Employee created.', true);
+      setTimeout(() => { closeHrmsModal(); loadEmployees(); }, 900);
+    }catch(err){ setFormMsg($('edMsg'), err.message, false); }
+  });
+}
+
+on('empDirAddBtn', 'click', () => openEmployeeDirectoryFormModal(null));
+
 function showEmployeeDetails(user){
   let panel=$('employeeDetailsPanel');
   if(!panel){panel=document.createElement('section');panel.id='employeeDetailsPanel';panel.className='form-card';panel.style.cssText='margin-block-start:18px;max-inline-size:760px;';$('panel-employees')?.appendChild(panel);}
-  panel.innerHTML=''; const heading=document.createElement('h3'); heading.textContent='Complete profile details'; panel.appendChild(heading);
+  panel.innerHTML='';
+  const hdr=document.createElement('div');
+  hdr.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap;';
+  const heading=document.createElement('h3'); heading.style.margin='0'; heading.textContent='Complete profile details';
+  hdr.appendChild(heading);
+  if(gAdmin && ['super_admin','admin','hr_manager','hr'].includes(gAdmin.role)){
+    const editBtn=document.createElement('button');
+    editBtn.type='button'; editBtn.className='btn btn-outline btn-sm';
+    editBtn.textContent='Edit Employee / ID';
+    editBtn.addEventListener('click', ()=>openEmployeeDirectoryFormModal(user));
+    hdr.appendChild(editBtn);
+  }
+  panel.appendChild(hdr);
   const grid=document.createElement('div'); grid.className='profile-detail-grid'; panel.appendChild(grid);
-  [['Name',user.name],['Email',user.email],['Role',(user.role||'').replace(/_/g,' ')],['Department',user.department],['Designation',user.designation],['Phone',user.phone],['Joining date',user.joiningDate],['Shift',user.shift],['Status',user.status],['Created',user.createdAt?new Date(user.createdAt).toLocaleString():'']].forEach(([label,value])=>{const item=document.createElement('div');const key=document.createElement('b');key.textContent=label;const val=document.createElement('span');val.textContent=value||'—';item.append(key,val);grid.appendChild(item);});
+  [['Employee ID',user.employeeCode],['Name',user.name],['Email',user.email],['Role',(user.role||'employee').replace(/_/g,' ')],['Department',user.department],['Designation',user.designation],['Phone',user.phone],['Joining date',user.joiningDate],['Employment type',user.employmentType],['Status',user.status],['Created',user.createdAt?new Date(user.createdAt).toLocaleString():'']].forEach(([label,value])=>{const item=document.createElement('div');const key=document.createElement('b');key.textContent=label;const val=document.createElement('span');val.textContent=value||'—';item.append(key,val);grid.appendChild(item);});
   panel.scrollIntoView({behavior:'smooth',block:'nearest'});
 }
 on('employeeRefresh','click',loadEmployees); on('employeeSearch','keydown',e=>e.key==='Enter'&&loadEmployees());
@@ -2878,7 +3035,7 @@ async function loadMyProfile(){
   const form=$('profileForm'); if(!form) return;
   try{
     const d=await api('/profile'); $('profileName').value=d.name||''; $('profileEmail').value=d.email||''; $('profileRole').value=(d.role||'').replace(/_/g,' '); $('profilePhone').value=d.phone||'';
-    let details=$('profileDetails'); if(!details){details=document.createElement('div');details.id='profileDetails';details.className='profile-detail-grid';form.insertBefore(details,$('profileStats'));} details.innerHTML=''; [['Department',d.department],['Designation',d.designation],['Joining date',d.joiningDate],['Shift',d.shift],['Status',d.status],['Created',d.createdAt?new Date(d.createdAt).toLocaleString():'']].forEach(([label,value])=>{const item=document.createElement('div');item.innerHTML='<b></b><span></span>';item.firstChild.textContent=label;item.lastChild.textContent=value||'—';details.appendChild(item);});
+    let details=$('profileDetails'); if(!details){details=document.createElement('div');details.id='profileDetails';details.className='profile-detail-grid';form.insertBefore(details,$('profileStats'));} details.innerHTML=''; [['Employee ID',d.employeeCode],['Department',d.department],['Designation',d.designation],['Joining date',d.joiningDate],['Shift',d.shift],['Status',d.status],['Created',d.createdAt?new Date(d.createdAt).toLocaleString():'']].forEach(([label,value])=>{const item=document.createElement('div');item.innerHTML='<b></b><span></span>';item.firstChild.textContent=label;item.lastChild.textContent=value||'—';details.appendChild(item);});
     const cards=$('profileStats'); cards.innerHTML=''; [[d.totalReports||0,'Total reports'],[d.reportsThisMonth||0,'This month']].forEach(([v,l])=>{const c=document.createElement('div');c.className='stat-card glass-glow';c.innerHTML='<b></b><span></span>';c.firstChild.textContent=v;c.lastChild.textContent=l;cards.appendChild(c);});
   }catch(e){setFormMsg($('profileMsg'),e.message,false);}
 }
@@ -4155,6 +4312,13 @@ function openConvertToEmployeeModal(cand){
     <form id="convertEmpForm" style="display:flex;flex-direction:column;gap:12px;">
       <div class="field"><label>Candidate Name</label><input id="convName" value="${esc(cand.name)}" required/></div>
       <div class="field"><label>Corporate Email</label><input id="convEmail" value="${esc(cand.email||'')}" required/></div>
+      <div class="field">
+        <label>Employee ID <span style="color:var(--steel);font-size:.72rem;">(auto-generated if blank)</span></label>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input id="convEmpCode" placeholder="e.g. KYK-009" style="flex:1;min-width:0;" />
+          <button type="button" class="btn btn-outline btn-sm" id="convEmpCodeAutoBtn" style="white-space:nowrap;">+ Auto ID</button>
+        </div>
+      </div>
       <div class="field"><label>Department</label>
         <select id="convDept">
           <option>Software & Web Services</option>
@@ -4171,6 +4335,13 @@ function openConvertToEmployeeModal(cand){
       <div class="form-msg" id="convMsg"></div>
     </form>
   `);
+  on('convEmpCodeAutoBtn', 'click', async () => {
+    try{
+      const res = await api('/admin/employees').catch(()=>[]);
+      const rows = Array.isArray(res) ? res : (res.employees || []);
+      if($('convEmpCode')) $('convEmpCode').value = computeNextEmployeeCode(rows);
+    }catch(_){}
+  });
   $('convertEmpForm').addEventListener('submit', async(e)=>{
     e.preventDefault();
     const msg = $('convMsg');
@@ -4179,6 +4350,7 @@ function openConvertToEmployeeModal(cand){
         method:'POST',
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({
+          employeeCode:$('convEmpCode')?$('convEmpCode').value.trim():'',
           department:$('convDept').value,
           designation:$('convDesig').value,
           basicSalary:Number($('convSalary').value),
