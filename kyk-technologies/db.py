@@ -67,6 +67,9 @@ if _has_valid_db_url:
             invalidate_cache,
             rename_user_email,
             _sync_user_remove,
+            find_file_blob,
+            get_file_blob_filenames,
+            delete_file_blob,
         )
     except Exception as e:
         print(f"Warning: Failed to load db_sql ({e}). Falling back to JSON store.")
@@ -112,4 +115,22 @@ if not _has_valid_db_url:
 
     def record_login(identifier, role=None, ip=""):
         pass
+
+    def find_file_blob(filename):
+        if not filename:
+            return None
+        return next((b for b in (read("file_blobs") or []) if b.get("filename") == filename), None)
+
+    def get_file_blob_filenames():
+        return {b.get("filename") for b in (read("file_blobs") or []) if b.get("filename")}
+
+    def delete_file_blob(filename):
+        if not filename:
+            return 0
+        rows = read("file_blobs") or []
+        kept = [b for b in rows if b.get("filename") != filename]
+        removed = len(rows) - len(kept)
+        if removed:
+            write("file_blobs", kept)
+        return removed
 

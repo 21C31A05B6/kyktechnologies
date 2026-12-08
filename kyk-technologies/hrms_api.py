@@ -20,11 +20,16 @@ import calendar
 import csv
 import io
 import json
+import logging
+import mimetypes
 import os
 import secrets
 import time
 from datetime import datetime, timezone, date, timedelta
 from flask import jsonify, request, Response
+from werkzeug.utils import secure_filename
+
+logger = logging.getLogger("kyk")
 
 def register_hrms_routes(app, deps):
     db = deps["db"]
@@ -59,6 +64,39 @@ def register_hrms_routes(app, deps):
         if hasattr(db, "invalidate_cache"):
             db.invalidate_cache("documents")
         return db.read("documents") or []
+
+    def _stored_filename_from_url(file_url):
+        if not file_url or not isinstance(file_url, str):
+            return ""
+        prefix = "/api/admin/files/"
+        if not file_url.startswith(prefix):
+            return ""
+        raw_name = file_url[len(prefix):].split("?", 1)[0]
+        return secure_filename(raw_name)
+
+    def _annotate_file_availability(docs):
+        if not docs:
+            return docs
+        try:
+            if hasattr(db, "get_file_blob_filenames"):
+                blob_names = db.get_file_blob_filenames()
+            else:
+                blob_names = {
+                    b.get("filename")
+                    for b in (db.read("file_blobs") or [])
+                    if b.get("filename")
+                }
+        except Exception as exc:
+            logger.warning("Failed to list file_blobs filenames: %s", exc)
+            blob_names = set()
+        for d in docs:
+            fname = _stored_filename_from_url(d.get("fileUrl"))
+            if not fname:
+                d["fileAvailable"] = bool(d.get("fileUrl"))
+            else:
+                disk_exists = os.path.isfile(os.path.join(UPLOAD_DIR, fname))
+                d["fileAvailable"] = bool(disk_exists or (fname in blob_names))
+        return docs
 
     def role_required(*allowed_roles):
         """Restrict to accounts with HRMS portal access:
@@ -2064,6 +2102,7 @@ def register_hrms_routes(app, deps):
                 or (d.get("employeeEmail") and str(d.get("employeeEmail")).strip().lower() == my_email)
                 or d.get("isCompanyPolicy", False)
             ]
+            _annotate_file_availability(docs)
             return jsonify(docs)
 
         # Reviewer mode (Admin, HR Manager, Team Lead):
@@ -2089,6 +2128,7 @@ def register_hrms_routes(app, deps):
         status_rank = {"pending": 0, "rejected": 1, "approved": 2}
         docs.sort(key=lambda d: str(d.get("uploadedAt") or d.get("createdAt") or ""), reverse=True)
         docs.sort(key=lambda d: status_rank.get(str(d.get("status") or "pending").strip().lower(), 3))
+        _annotate_file_availability(docs)
         return jsonify(docs)
 
     @app.get("/api/documents/my")
@@ -2144,6 +2184,8 @@ def register_hrms_routes(app, deps):
         missing_count = len([c for c in checklist if c["status"] == "not_uploaded"])
 
         policies = [d for d in all_docs if d.get("isCompanyPolicy", False) or d.get("category") == "policy"]
+        _annotate_file_availability(my_docs)
+        _annotate_file_availability(policies)
         for p in policies:
             is_ack = my_id in (p.get("acknowledgedBy") or [])
             p["acknowledged"] = is_ack
@@ -2194,18 +2236,35 @@ def register_hrms_routes(app, deps):
             original_name = os.path.basename(file.filename)
             stored_name = f"doc_{admin['id']}_{secrets.token_hex(6)}{ext}"
             dest_path = os.path.join(UPLOAD_DIR, stored_name)
-            with open(dest_path, "wb") as fh:
-                fh.write(raw_bytes)
+            disk_saved = False
+            blob_saved = False
+            try:
+                os.makedirs(UPLOAD_DIR, exist_ok=True)
+                with open(dest_path, "wb") as fh:
+                    fh.write(raw_bytes)
+                disk_saved = True
+            except Exception as exc:
+                logger.warning("Disk write failed for %s: %s", stored_name, exc)
+            guessed_mime, _ = mimetypes.guess_type(stored_name)
+            raw_mime = (file.mimetype or "").strip()
+            mimetype = (
+                guessed_mime
+                if (not raw_mime or raw_mime == "application/octet-stream") and guessed_mime
+                else (raw_mime or guessed_mime or "application/octet-stream")
+            )
             try:
                 db.insert("file_blobs", {
                     "filename": stored_name,
-                    "mimetype": file.mimetype or "application/octet-stream",
+                    "mimetype": mimetype,
                     "dataB64": base64.b64encode(raw_bytes).decode("ascii"),
                     "ownerId": admin["id"],
                     "createdAt": _now_iso(),
                 })
-            except Exception:
-                pass
+                blob_saved = True
+            except Exception as exc:
+                logger.exception("Failed to persist document blob %s to database: %s", stored_name, exc)
+            if not disk_saved and not blob_saved:
+                return error("Failed to store uploaded file. Please try again.", 500)
             file_url = f"/api/admin/files/{stored_name}"
             file_size_str = f"{file_bytes / (1024*1024):.1f} MB" if file_bytes >= 1024*1024 else f"{max(1, int(file_bytes / 1024))} KB"
         else:
@@ -2215,13 +2274,20 @@ def register_hrms_routes(app, deps):
 
         # Check if re-uploading an existing document
         target_doc = None
+        my_email_l = (admin.get("email") or "").strip().lower()
         if doc_id:
             target_doc = db.find("documents", int(doc_id))
             if not target_doc:
                 return error("Document not found for re-upload.", 404)
+            is_owner = (
+                target_doc.get("employeeId") == admin["id"]
+                or str(target_doc.get("employeeId")) == str(admin["id"])
+                or (target_doc.get("employeeEmail") and str(target_doc.get("employeeEmail")).strip().lower() == my_email_l)
+            )
+            if not is_owner and not is_reviewer:
+                return error("You don't have permission to replace this document.", 403)
         elif not is_policy:
             # Match prior upload of the same standard type (for custom/other types, match by exact title too)
-            my_email_l = (admin.get("email") or "").strip().lower()
             is_custom_other = doc_type.lower() in {"other / additional document", "employee document"}
             existing_user_docs = [
                 d for d in _read_fresh_documents()
@@ -2237,6 +2303,7 @@ def register_hrms_routes(app, deps):
 
         is_reupload = target_doc is not None
         if target_doc:
+            old_stored = _stored_filename_from_url(target_doc.get("fileUrl"))
             history = target_doc.get("history") or []
             history.append({
                 "action": "reuploaded_after_rejection" if target_doc.get("status") == "rejected" else "updated",
@@ -2269,6 +2336,15 @@ def register_hrms_routes(app, deps):
             if category: update_payload["category"] = category
             db.update("documents", target_doc["id"], update_payload)
             res_doc = db.find("documents", target_doc["id"])
+            if old_stored and old_stored != _stored_filename_from_url(file_url):
+                try:
+                    old_disk = os.path.join(UPLOAD_DIR, old_stored)
+                    if os.path.isfile(old_disk):
+                        os.remove(old_disk)
+                    if hasattr(db, "delete_file_blob"):
+                        db.delete_file_blob(old_stored)
+                except Exception:
+                    pass
         else:
             new_doc = {
                 "employeeId": None if is_policy else admin["id"],
@@ -2321,6 +2397,7 @@ def register_hrms_routes(app, deps):
                 })
 
         audit(admin, "document_uploaded", f"{doc_type} (version {res_doc.get('version', 1)})")
+        _annotate_file_availability([res_doc])
         return jsonify(res_doc), 201
 
     @app.post("/api/documents")

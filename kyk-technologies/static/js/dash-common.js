@@ -169,9 +169,19 @@ async function openProtectedFile(fileUrl, opts={}){
       return;
     }
 
-    const blob = await res.blob();
-    const blobUrl = URL.createObjectURL(blob);
+    const rawBlob = await res.blob();
     const lowerName = filename.toLowerCase();
+    let blob = rawBlob;
+    if(!rawBlob.type || rawBlob.type === 'application/octet-stream'){
+      let inferredType = '';
+      if(lowerName.endsWith('.pdf')) inferredType = 'application/pdf';
+      else if(lowerName.endsWith('.png')) inferredType = 'image/png';
+      else if(lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) inferredType = 'image/jpeg';
+      else if(lowerName.endsWith('.webp')) inferredType = 'image/webp';
+      else if(lowerName.endsWith('.gif')) inferredType = 'image/gif';
+      if(inferredType) blob = new Blob([rawBlob], { type: inferredType });
+    }
+    const blobUrl = URL.createObjectURL(blob);
     const isOfficeDoc = lowerName.endsWith('.doc') || lowerName.endsWith('.docx');
 
     if(download || isOfficeDoc){
@@ -4484,9 +4494,11 @@ async function loadDocuments(){
         if(st === 'approved') badge = '<span class="badge badge-published">✓ Approved</span>';
         if(st === 'rejected') badge = '<span class="badge badge-rejected">✗ Rejected</span>';
 
-        const fileLink = d.fileUrl ?
-          `<a href="#" data-protected-file="${esc(d.fileUrl)}" data-protected-filename="${esc(d.fileName||d.title||'document')}" style="color:var(--orange);font-weight:600;display:inline-flex;align-items:center;gap:4px;">👁️ View File</a>` :
-          '—';
+        const fileLink = d.fileUrl
+          ? (d.fileAvailable === false
+              ? `<span style="color:#e5a93b;font-size:0.78rem;font-weight:600;" title="File was uploaded prior to persistent storage and needs re-upload">⚠️ File Missing</span>`
+              : `<a href="#" data-protected-file="${esc(d.fileUrl)}" data-protected-filename="${esc(d.fileName||d.title||'document')}" style="color:var(--orange);font-weight:600;display:inline-flex;align-items:center;gap:4px;">👁️ View File</a>`)
+          : '—';
 
         let reviewerDetails = '—';
         if(st === 'approved' && d.reviewedBy){
@@ -4713,18 +4725,36 @@ async function loadMyDocuments(){
             </div>
           `;
         } else if(item.status === 'pending'){
-          buttonArea = `
-            <div style="margin-top:12px;display:flex;gap:8px;">
-              <a href="#" data-protected-file="${esc(item.document.fileUrl)}" data-protected-filename="${esc(item.document.fileName||item.type||'document')}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;">👁️ View File</a>
-              <button class="btn btn-sm btn-outline" onclick="openDocUploadModal('${esc(item.type)}', ${item.document.id})" title="Update or replace file">🔄 Replace</button>
-            </div>
-          `;
+          if(item.document && item.document.fileAvailable === false){
+            buttonArea = `
+              <div style="margin-top:10px;padding:8px;background:rgba(229,169,59,0.1);border-radius:6px;border-left:3px solid #e5a93b;">
+                <small style="color:#e5a93b;display:block;margin-bottom:6px;">⚠️ Stored file is missing on server. Please re-upload.</small>
+                <button class="btn btn-sm btn-primary" onclick="openDocUploadModal('${esc(item.type)}', ${item.document.id})" style="width:100%;background:#e5a93b;border-color:#e5a93b;color:#0a0d14;font-weight:600;">🔄 Re-upload ${esc(item.type)}</button>
+              </div>
+            `;
+          } else {
+            buttonArea = `
+              <div style="margin-top:12px;display:flex;gap:8px;">
+                <a href="#" data-protected-file="${esc(item.document.fileUrl)}" data-protected-filename="${esc(item.document.fileName||item.type||'document')}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;">👁️ View File</a>
+                <button class="btn btn-sm btn-outline" onclick="openDocUploadModal('${esc(item.type)}', ${item.document.id})" title="Update or replace file">🔄 Replace</button>
+              </div>
+            `;
+          }
         } else if(item.status === 'approved'){
-          buttonArea = `
-            <div style="margin-top:12px;display:flex;gap:8px;align-items:center;">
-              <a href="#" data-protected-file="${esc(item.document.fileUrl)}" data-protected-filename="${esc(item.document.fileName||item.type||'document')}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;color:#38d273;border-color:rgba(56,210,115,0.4);">✓ View Verified File</a>
-            </div>
-          `;
+          if(item.document && item.document.fileAvailable === false){
+            buttonArea = `
+              <div style="margin-top:10px;padding:8px;background:rgba(229,169,59,0.1);border-radius:6px;border-left:3px solid #e5a93b;">
+                <small style="color:#e5a93b;display:block;margin-bottom:6px;">⚠️ File missing from server storage. Re-upload to restore preview.</small>
+                <button class="btn btn-sm btn-outline" onclick="openDocUploadModal('${esc(item.type)}', ${item.document.id})" style="width:100%;border-color:#e5a93b;color:#e5a93b;font-weight:600;">🔄 Re-upload ${esc(item.type)}</button>
+              </div>
+            `;
+          } else {
+            buttonArea = `
+              <div style="margin-top:12px;display:flex;gap:8px;align-items:center;">
+                <a href="#" data-protected-file="${esc(item.document.fileUrl)}" data-protected-filename="${esc(item.document.fileName||item.type||'document')}" class="btn btn-sm btn-outline" style="flex:1;text-align:center;color:#38d273;border-color:rgba(56,210,115,0.4);">✓ View Verified File</a>
+              </div>
+            `;
+          }
         }
 
         card.innerHTML = `
@@ -4757,9 +4787,12 @@ async function loadMyDocuments(){
         if(st === 'approved') badge = '<span class="badge badge-published">✓ Approved</span>';
         if(st === 'rejected') badge = '<span class="badge badge-rejected">✗ Rejected</span>';
 
-        const fileLink = d.fileUrl ?
-          `<a href="#" data-protected-file="${esc(d.fileUrl)}" data-protected-filename="${esc(d.fileName||d.title||'document')}" style="color:var(--orange);font-weight:600;">👁️ View</a>` :
-          '—';
+        const fileMissing = d.fileUrl && d.fileAvailable === false;
+        const fileLink = d.fileUrl
+          ? (fileMissing
+              ? `<span style="color:#e5a93b;font-size:0.78rem;font-weight:600;">⚠️ Missing</span>`
+              : `<a href="#" data-protected-file="${esc(d.fileUrl)}" data-protected-filename="${esc(d.fileName||d.title||'document')}" style="color:var(--orange);font-weight:600;">👁️ View</a>`)
+          : '—';
 
         let notes = '—';
         if(st === 'rejected'){
@@ -4769,11 +4802,11 @@ async function loadMyDocuments(){
         }
 
         let actionBtn = fileLink;
-        if(st === 'rejected'){
+        if(st === 'rejected' || fileMissing){
           actionBtn = `
             <div style="display:flex;gap:6px;align-items:center;">
               ${fileLink}
-              <button class="btn btn-sm btn-primary" onclick="openDocUploadModal('${esc(d.docType||d.title)}', ${d.id}, '${esc(d.rejectionReason||'')}')" style="background:#e25c5c;border-color:#e25c5c;padding:3px 8px;font-size:0.75rem;">
+              <button class="btn btn-sm btn-primary" onclick="openDocUploadModal('${esc(d.docType||d.title)}', ${d.id}, '${esc(d.rejectionReason||'')}')" style="background:${st === 'rejected' ? '#e25c5c' : '#e5a93b'};border-color:${st === 'rejected' ? '#e25c5c' : '#e5a93b'};${st === 'rejected' ? '' : 'color:#0a0d14;'}padding:3px 8px;font-size:0.75rem;">
                 🔄 Re-upload
               </button>
             </div>

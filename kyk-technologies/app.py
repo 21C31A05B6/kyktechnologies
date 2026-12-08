@@ -32,6 +32,7 @@ import gzip
 import html
 import io
 import json
+import mimetypes
 import os
 import re
 import time
@@ -76,7 +77,7 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 TAG_RE   = re.compile(r"<[^>]+>")    # strip HTML tags from untrusted strings
 
 app = Flask(__name__, static_folder=None)
-app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES + (1024 * 1024)
+app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
 
 # Trusted origins configuration (SEC-05 / SEC-08)
 _raw_origins = os.environ.get("ALLOWED_ORIGINS", os.environ.get("CORS_ALLOWED_ORIGINS", "")).strip()
@@ -839,6 +840,17 @@ def save_resume(file_storage):
     if not _sniff_matches(path, ext):
         os.remove(path)
         raise ValueError("That file doesn't look like a valid PDF/DOC/DOCX.")
+    try:
+        with open(path, "rb") as fh:
+            raw_bytes = fh.read()
+        db.insert("file_blobs", {
+            "filename": stored,
+            "mimetype": mimetypes.guess_type(stored)[0] or file_storage.mimetype or "application/octet-stream",
+            "dataB64": base64.b64encode(raw_bytes).decode("ascii"),
+            "createdAt": db.now_iso() if hasattr(db, "now_iso") else "",
+        })
+    except Exception as exc:
+        logger.warning("Failed to persist resume blob %s to DB: %s", stored, exc)
     return stored
 
 
@@ -1980,29 +1992,48 @@ def clear_audit_log():
 @admin_required
 def admin_download(filename):
     safe = secure_filename(filename)
+    if not safe:
+        return error("File not found.", 404)
     as_attachment = request.args.get("download", "") == "1"
-    disk_path = os.path.join(UPLOAD_DIR, safe)
-    if os.path.exists(disk_path):
-        return send_from_directory(UPLOAD_DIR, safe, as_attachment=as_attachment)
+    for candidate_dir in (UPLOAD_DIR, os.path.join(UPLOAD_DIR, "private", "resumes")):
+        disk_path = os.path.join(candidate_dir, safe)
+        if os.path.isfile(disk_path):
+            return send_from_directory(candidate_dir, safe, as_attachment=as_attachment)
     # Fallback to database file_blobs if disk storage was cleared by a container restart
-    if hasattr(db, "invalidate_cache"):
-        db.invalidate_cache("file_blobs")
-    blob_rec = next((b for b in (db.read("file_blobs") or []) if b.get("filename") == safe), None)
+    blob_rec = None
+    try:
+        if hasattr(db, "find_file_blob"):
+            blob_rec = db.find_file_blob(safe)
+        else:
+            if hasattr(db, "invalidate_cache"):
+                db.invalidate_cache("file_blobs")
+            blob_rec = next((b for b in (db.read("file_blobs") or []) if b.get("filename") == safe), None)
+    except Exception as exc:
+        logger.warning("file_blobs lookup failed for %s: %s", safe, exc)
     if blob_rec and blob_rec.get("dataB64"):
         try:
             raw_bytes = base64.b64decode(blob_rec["dataB64"])
+            disk_path = os.path.join(UPLOAD_DIR, safe)
             try:
+                os.makedirs(UPLOAD_DIR, exist_ok=True)
                 with open(disk_path, "wb") as fh:
                     fh.write(raw_bytes)
             except Exception:
                 pass
-            resp = Response(raw_bytes, mimetype=blob_rec.get("mimetype") or "application/octet-stream")
-            if as_attachment:
-                resp.headers["Content-Disposition"] = f'attachment; filename="{safe}"'
+            guessed_mime, _ = mimetypes.guess_type(safe)
+            stored_mime = (blob_rec.get("mimetype") or "").strip()
+            mimetype = (
+                guessed_mime
+                if (not stored_mime or stored_mime == "application/octet-stream") and guessed_mime
+                else (stored_mime or guessed_mime or "application/octet-stream")
+            )
+            resp = Response(raw_bytes, mimetype=mimetype)
+            disp = "attachment" if as_attachment else "inline"
+            resp.headers["Content-Disposition"] = f'{disp}; filename="{safe}"'
             return resp
-        except Exception:
-            pass
-    return error("File not found.", 404)
+        except Exception as exc:
+            logger.warning("Failed to decode file_blob %s: %s", safe, exc)
+    return error("File not found. Please re-upload this document if it was uploaded before persistent storage was enabled.", 404)
 
 
 # ─────────────────────────────────────────── attendance (check-in / check-out)

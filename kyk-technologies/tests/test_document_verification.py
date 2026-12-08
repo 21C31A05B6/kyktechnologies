@@ -213,10 +213,10 @@ def test_cross_role_uploads_visible_to_admin_and_hr_and_db_blob_fallback(client)
     admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
     admin_headers = {"Authorization": f"Bearer {admin_token}"}
 
-    hr_token, _ = login(client, "hr@kyktechnologies.com", "Hr@12345")
+    hr_token, _ = login(client, "hr.manager@kyktechnologies.com", "Hr@12345")
     hr_headers = {"Authorization": f"Bearer {hr_token}"}
 
-    rec_token, _ = login(client, "recruiter@kyktechnologies.com", "Rec@12345")
+    rec_token, _ = login(client, "recruiter@kyktechnologies.com", "Recruiter@12345")
     rec_headers = {"Authorization": f"Bearer {rec_token}"}
 
     # Employee and Recruiter upload custom/standard documents
@@ -269,3 +269,77 @@ def test_cross_role_uploads_visible_to_admin_and_hr_and_db_blob_fallback(client)
         file_res = client.get(emp_doc["fileUrl"], headers=reviewer_headers)
         assert file_res.status_code == 200
         assert file_res.data == emp_bytes
+
+
+def test_file_availability_flag_and_generic_mimetype_fallback(client):
+    """Verify fileAvailable flag reflects actual storage, missing files return 404,
+    and DB blobs uploaded with application/octet-stream infer PDF MIME type inline."""
+    import os
+    from app import UPLOAD_DIR
+
+    emp_token, _ = login(client, "employee@kyktechnologies.com", "Emp@12345")
+    emp_headers = {"Authorization": f"Bearer {emp_token}"}
+    admin_token, _ = login(client, "admin@kyktechnologies.com", "Admin@12345")
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    rec_token, _ = login(client, "recruiter@kyktechnologies.com", "Recruiter@12345")
+    rec_headers = {"Authorization": f"Bearer {rec_token}"}
+
+    pdf_bytes = b"%PDF-1.4 octet-stream upload test"
+    up_res = client.post(
+        "/api/documents/upload",
+        headers=emp_headers,
+        data={
+            "file": (io.BytesIO(pdf_bytes), "passport_scan.pdf", "application/octet-stream"),
+            "docType": "Passport",
+            "title": "Passport Scan",
+            "category": "identity",
+        },
+        content_type="multipart/form-data",
+    )
+    assert up_res.status_code == 201
+    doc = up_res.get_json()
+    assert doc.get("fileAvailable") is True
+
+    # Delete disk copy to force DB file_blobs fallback and check inferred PDF mimetype
+    stored = doc["fileUrl"].split("/")[-1]
+    disk_path = os.path.join(UPLOAD_DIR, stored)
+    if os.path.exists(disk_path):
+        os.remove(disk_path)
+
+    view_res = client.get(doc["fileUrl"], headers=admin_headers)
+    assert view_res.status_code == 200
+    assert view_res.data == pdf_bytes
+    assert view_res.mimetype == "application/pdf"
+
+    # Unrelated non-reviewer cannot overwrite another employee's docId
+    forbidden_reup = client.post(
+        "/api/documents/upload",
+        headers=rec_headers,
+        data={
+            "file": (io.BytesIO(b"%PDF-1.4 hijack"), "hijack.pdf"),
+            "docId": str(doc["id"]),
+            "docType": "Passport",
+        },
+        content_type="multipart/form-data",
+    )
+    assert forbidden_reup.status_code == 403
+
+    # If both disk and blob are absent, fileAvailable must be False and download returns 404
+    if os.path.exists(disk_path):
+        os.remove(disk_path)
+    if hasattr(db, "delete_file_blob"):
+        db.delete_file_blob(stored)
+
+    my_res = client.get("/api/documents/my", headers=emp_headers)
+    assert my_res.status_code == 200
+    matched = next(d for d in my_res.get_json()["documents"] if d["id"] == doc["id"])
+    assert matched.get("fileAvailable") is False
+
+    all_res = client.get("/api/documents/all", headers=admin_headers)
+    assert all_res.status_code == 200
+    matched_admin = next(d for d in all_res.get_json() if d["id"] == doc["id"])
+    assert matched_admin.get("fileAvailable") is False
+
+    missing_res = client.get(doc["fileUrl"], headers=admin_headers)
+    assert missing_res.status_code == 404
+    assert "file not found" in missing_res.get_json()["error"].lower()
