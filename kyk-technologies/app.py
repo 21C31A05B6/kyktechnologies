@@ -1177,7 +1177,7 @@ def _smart_fallback_reply(message):
     # About KYK Technologies / Who we are
     if re.search(r"\b(who are you|what is kyk|about kyk|tell me about kyk|company info|what do you do|what does kyk do|key to your kognitio|kognitio)\b", m):
         return (
-            "**KYK Technologies** (Key to Your Kognitio — Knowledge, Yield, Kognitio) is a high-impact technology and global talent enterprise headquartered in Warangal, Telangana, India, operating worldwide.\n\n"
+            "**KYK Technologies** (Key to Your Kognitio — Knowledge, Yield, Kognitio) is a high-impact technology and global talent enterprise headquartered at Raheja Mindspace, Hitech City, Hyderabad, Telangana, India, operating worldwide.\n\n"
             "Our core focus spans three transformative pillars:\n"
             "1. **Global Recruitment**: Connecting top-tier software engineers, AI researchers, and leadership talent with innovative companies worldwide.\n"
             "2. **Software & Web Development**: Crafting scalable cloud platforms, modern web and mobile applications, API architectures, and seamless UI/UX.\n"
@@ -1232,7 +1232,7 @@ def _smart_fallback_reply(message):
         return (
             "Here is how you can connect with KYK Technologies:\n\n"
             "• **Email**: hello@kyktechnologies.com\n"
-            "• **Headquarters**: Warangal, Telangana, India (with global operations)\n"
+            "• **Headquarters**: Raheja Mindspace, Hitech City, Hyderabad, Telangana, India (with global operations)\n"
             "• **Inquiry Form**: Available directly on our Contact page (/contact.html)\n"
             "• **Response Time**: Our team reviews and responds within one business day.\n\n"
             "Say **'contact open'** or **'open contact'** to navigate to our contact form!"
@@ -1284,7 +1284,7 @@ def _groq_reply(message, history=None):
         "You are professional, articulate, friendly, and knowledgeable.\n\n"
         "Company Background Ground Truth:\n"
         "- Name: KYK Technologies (Key to Your Kognitio — Knowledge, Yield, Kognitio)\n"
-        "- Headquarters: Warangal, Telangana, India (Global operations)\n"
+        "- Headquarters: Raheja Mindspace, Hitech City, Hyderabad, Telangana, India (Global operations)\n"
         "- Contact: hello@kyktechnologies.com, /contact.html\n"
         "- Three Main Pillars:\n"
         "  1. Global Recruitment (/global-recruitment.html): Worldwide tech recruitment, talent acquisition, specialized engineering placement.\n"

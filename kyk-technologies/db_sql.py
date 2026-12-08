@@ -1002,7 +1002,7 @@ def _sync_user_insert_or_update(body):
 
                 if not hr:
 
-                    session.add(HRManager(user_id=user.id, name=name, email=email, department="Human Resources", office_location="Warangal, IN"))
+                    session.add(HRManager(user_id=user.id, name=name, email=email, department="Human Resources", office_location="Raheja Mindspace, Hitech City, Hyderabad"))
 
                 else:
 

@@ -158,7 +158,7 @@ class HRManager(Base):
     email = Column(String(255), unique=True, nullable=False, index=True)
     phone = Column(String(50), nullable=True)
     department = Column(String(100), default="Human Resources")
-    office_location = Column(String(100), default="Warangal, IN")
+    office_location = Column(String(100), default="Raheja Mindspace, Hitech City, Hyderabad")
     can_manage_attendance = Column(Boolean, default=True, nullable=False)
     can_manage_payroll = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=_now_utc)

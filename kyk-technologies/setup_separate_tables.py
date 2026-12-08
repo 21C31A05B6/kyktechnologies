@@ -44,7 +44,7 @@ ROLE_DEMO_DATA = {
         "name": "Demo HR Manager",
         "phone": "+91 98765 43210",
         "department": "Human Resources",
-        "office_location": "Warangal, IN",
+        "office_location": "Raheja Mindspace, Hitech City, Hyderabad",
         "can_manage_attendance": True,
         "can_manage_payroll": True,
     },
@@ -169,7 +169,7 @@ def create_and_populate_separate_tables():
                 email VARCHAR(255) UNIQUE NOT NULL,
                 phone VARCHAR(50),
                 department VARCHAR(100) DEFAULT 'Human Resources',
-                office_location VARCHAR(100) DEFAULT 'Warangal, IN',
+                office_location VARCHAR(100) DEFAULT 'Raheja Mindspace, Hitech City, Hyderabad',
                 can_manage_attendance BOOLEAN DEFAULT TRUE NOT NULL,
                 can_manage_payroll BOOLEAN DEFAULT TRUE NOT NULL,
                 created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
@@ -444,7 +444,7 @@ def create_and_populate_separate_tables():
                         updated_at = CURRENT_TIMESTAMP;
                 """, (user_id, name, email, info.get("phone", "+91 98765 43210"),
                       info.get("department", "Human Resources"),
-                      info.get("office_location", "Warangal, IN")))
+                      info.get("office_location", "Raheja Mindspace, Hitech City, Hyderabad")))
 
             elif role == "team_lead":
                 info = ROLE_DEMO_DATA.get("team_lead", {})

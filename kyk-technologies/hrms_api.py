@@ -311,13 +311,13 @@ def register_hrms_routes(app, deps):
             "emergencyContact": clean(data.get("emergencyContact", ""), 255),
             "department": clean(data.get("department", "Software & Web Services"), 100),
             "designation": clean(data.get("designation", "Software Engineer"), 100),
-            "branch": clean(data.get("branch", "Warangal Headquarters"), 100),
+            "branch": clean(data.get("branch", "Raheja Mindspace, Hitech City, Hyderabad"), 100),
             "reportingManagerId": data.get("reportingManagerId"),
             "reportingManagerName": clean(data.get("reportingManagerName", ""), 150),
             "joiningDate": clean(data.get("joiningDate", _today_iso()), 20),
             "employmentType": clean(data.get("employmentType", "Full-time"), 50),
             "status": clean(data.get("status", "active"), 50),
-            "workLocation": clean(data.get("workLocation", "Warangal, IN"), 100),
+            "workLocation": clean(data.get("workLocation", "Raheja Mindspace, Hitech City, Hyderabad"), 100),
             "shiftName": clean(data.get("shiftName", "General Day Shift"), 100),
             "skills": data.get("skills") if isinstance(data.get("skills"), list) else [s.strip() for s in str(data.get("skills", "")).split(",") if s.strip()],
             "qualifications": clean(data.get("qualifications", ""), 255),
@@ -578,7 +578,7 @@ def register_hrms_routes(app, deps):
                 "phone": clean(item.get("phone", ""), 50),
                 "department": clean(item.get("department", "Software & Web Services"), 100),
                 "designation": clean(item.get("designation", "Software Engineer"), 100),
-                "branch": clean(item.get("branch", "Warangal Headquarters"), 100),
+                "branch": clean(item.get("branch", "Raheja Mindspace, Hitech City, Hyderabad"), 100),
                 "joiningDate": clean(item.get("joiningDate", _today_iso()), 20),
                 "status": "active",
                 "basicSalary": int(item.get("basicSalary") or 50000),
@@ -1023,10 +1023,18 @@ def register_hrms_routes(app, deps):
         company = (db.read("companies") or [{}])[0] or {}
         branches = db.read("branches") or []
         hq = next((b for b in branches if b.get("isHeadquarters")), branches[0] if branches else {}) or {}
+        address = (hq.get("address") or "").strip()
         city = (hq.get("city") or "").strip()
         state = (hq.get("state") or "").strip()
-        loc_parts = [p for p in (city, state) if p]
-        location = ", ".join(loc_parts) if loc_parts else (company.get("location") or "Warangal, Telangana")
+        if address:
+            loc_parts = [address]
+            if city and city.lower() not in address.lower():
+                loc_parts.append(city)
+            if state and state.lower() not in address.lower():
+                loc_parts.append(state)
+        else:
+            loc_parts = [p for p in (city, state) if p]
+        location = ", ".join(loc_parts) if loc_parts else (company.get("location") or "Raheja Mindspace, Hitech City, Hyderabad")
         return {
             "name": company.get("name") or "KYK Technologies Pvt. Ltd.",
             "location": location,
@@ -1697,7 +1705,7 @@ def register_hrms_routes(app, deps):
             "phone": cand.get("phone", ""),
             "department": dept,
             "designation": desig,
-            "branch": clean(data.get("branch", "Warangal Headquarters"), 100),
+            "branch": clean(data.get("branch", "Raheja Mindspace, Hitech City, Hyderabad"), 100),
             "joiningDate": clean(data.get("joiningDate", _today_iso()), 20),
             "employmentType": "Full-time",
             "status": "active",
@@ -2762,7 +2770,7 @@ def register_hrms_routes(app, deps):
         by_branch = {}
         for e in employees:
             d = e.get("department", "Engineering")
-            b = e.get("branch", "Warangal Headquarters")
+            b = e.get("branch", "Raheja Mindspace, Hitech City, Hyderabad")
             by_dept[d] = by_dept.get(d, 0) + 1
             by_branch[b] = by_branch.get(b, 0) + 1
 

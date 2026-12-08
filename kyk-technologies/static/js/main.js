@@ -1556,7 +1556,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       return (
 
-        "**KYK Technologies** (Key to Your Kognitio — Knowledge, Yield, Kognitio) is an advanced technology and global recruitment firm headquartered in Warangal, Telangana, India, operating worldwide.\n\n" +
+        "**KYK Technologies** (Key to Your Kognitio — Knowledge, Yield, Kognitio) is an advanced technology and global recruitment firm headquartered at Raheja Mindspace, Hitech City, Hyderabad, Telangana, India, operating worldwide.\n\n" +
 
         "Our core pillars:\n" +
 
@@ -1674,7 +1674,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         "• **Email**: hello@kyktechnologies.com\n" +
 
-        "• **Headquarters**: Warangal, Telangana, India (Global operations)\n" +
+        "• **Headquarters**: Raheja Mindspace, Hitech City, Hyderabad, Telangana, India (Global operations)\n" +
 
         "• **Contact Form**: Available at /contact.html\n" +
 

@@ -560,7 +560,7 @@ function ensureTopBarAndModals(isHrms = false, role = ''){
         <span style="font-size:1.4rem;">${topIcon}</span>
         <div>
           <h2 id="topbarTitle" style="margin:0;font-family:var(--font-display);font-size:1.15rem;color:var(--ink);">${topTitle}</h2>
-          <span style="font-size:0.75rem;color:var(--steel-light);">Warangal &bull; Hyderabad &bull; Remote Hub</span>
+          <span style="font-size:0.75rem;color:var(--steel-light);">Raheja Mindspace, Hitech City, Hyderabad &bull; Remote Hub</span>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:14px;">
@@ -761,7 +761,7 @@ function ensureRolePanels(tabs){
               <summary style="cursor:pointer;font-size:0.8rem;color:var(--steel-light);">Company header override (optional)</summary>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;">
                 <div class="field"><label>Company Name</label><input type="text" id="psCompanyName" placeholder="KYK Technologies Pvt. Ltd." /></div>
-                <div class="field"><label>Location</label><input type="text" id="psCompanyLocation" placeholder="Warangal, Telangana" /></div>
+                <div class="field"><label>Location</label><input type="text" id="psCompanyLocation" placeholder="Raheja Mindspace, Hitech City, Hyderabad" /></div>
               </div>
             </details>
 
@@ -3118,7 +3118,7 @@ async function loadDepartments(){
       if(!depts.length) dBody.innerHTML = '<tr><td colspan="4">No departments found.</td></tr>';
       depts.forEach(d=>{
         const tr = document.createElement('tr');
-        tr.innerHTML = `<td><b>${esc(d.code||'—')}</b></td><td>${esc(d.name)}</td><td>${esc(d.branch||'Warangal HQ')}</td><td><span class="badge badge-active">Active</span></td>`;
+        tr.innerHTML = `<td><b>${esc(d.code||'—')}</b></td><td>${esc(d.name)}</td><td>${esc(d.branch||'Raheja Mindspace, Hitech City, Hyderabad')}</td><td><span class="badge badge-active">Active</span></td>`;
         dBody.appendChild(tr);
       });
     }
@@ -3162,7 +3162,7 @@ async function loadDepartments(){
         <form id="addDeptForm" style="display:flex;flex-direction:column;gap:12px;">
           <div class="field"><label>Department Name *</label><input id="depName" required/></div>
           <div class="field"><label>Code *</label><input id="depCode" placeholder="e.g. SWS" required/></div>
-          <div class="field"><label>Branch</label><input id="depBranch" value="Warangal Headquarters"/></div>
+          <div class="field"><label>Branch</label><input id="depBranch" value="Raheja Mindspace, Hitech City, Hyderabad"/></div>
           <button type="submit" class="btn btn-primary">Save Department</button>
           <div class="form-msg" id="depMsg"></div>
         </form>
@@ -3262,7 +3262,7 @@ async function loadBranches(){
         tr.innerHTML = `
           <td><b>${esc(b.code)}</b></td>
           <td>${esc(b.name)}</td>
-          <td>${esc(b.city||'Warangal')}, ${esc(b.state||'Telangana')}</td>
+          <td>${esc(b.city||'Hyderabad')}, ${esc(b.state||'Telangana')}</td>
           <td>${esc(b.country||'India')}</td>
           <td>${esc(b.phone||'—')}</td>
           <td>${esc(b.taxId||'36AAACK9999K1Z5')}</td>
@@ -3538,7 +3538,7 @@ function printPayslipElement(targetEl){
 function renderPayslipCard(slip = {}, comp = {}, opts = {}){
   const pInfo = calcMonthPeriodInfo(slip.monthYear, slip.lopDays ?? 0);
   const compName = slip.companyName || comp.name || 'KYK Technologies Pvt. Ltd.';
-  const compLoc = slip.companyLocation || comp.location || 'Warangal, Telangana';
+  const compLoc = slip.companyLocation || comp.location || 'Raheja Mindspace, Hitech City, Hyderabad';
   const payPeriod = slip.payPeriod || pInfo.payPeriod;
   const lopDays = slip.lopDays != null ? Number(slip.lopDays) : pInfo.lopDays;
   const paidDays = slip.paidDays != null ? Number(slip.paidDays) : pInfo.paidDays;
@@ -3694,7 +3694,7 @@ function updatePayslipPreview(){
   const previewEl = $('psLivePreview');
   if(previewEl){
     const compName = ($('psCompanyName') && $('psCompanyName').value.trim()) || _payrollCompanyMeta.name || 'KYK Technologies Pvt. Ltd.';
-    const compLoc = ($('psCompanyLocation') && $('psCompanyLocation').value.trim()) || _payrollCompanyMeta.location || 'Warangal, Telangana';
+    const compLoc = ($('psCompanyLocation') && $('psCompanyLocation').value.trim()) || _payrollCompanyMeta.location || 'Raheja Mindspace, Hitech City, Hyderabad';
     previewEl.innerHTML = renderPayslipCard({
       employeeName: person ? person.name : 'Employee Name',
       employeeCode: person ? person.employeeCode : 'KYK-000',
