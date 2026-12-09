@@ -171,3 +171,45 @@ def test_hr_07_field_level_privacy(client):
         if hasattr(db, "remove"):
             db.remove("employees", emp_id)
 
+
+def test_sec_06_portal_user_token_cannot_impersonate_admin_and_session_fails_closed(client, monkeypatch):
+    """SEC-06: Portal user tokens (userId=1) must never resolve to admins #1, and _session_valid must fail closed."""
+    # Ensure a portal user with id=1 (or any colliding id) cannot access admin endpoints
+    email = "portal.collision.test@kyktechnologies.com"
+    client.post("/api/auth/signup", json={
+        "name": "Portal Collision User",
+        "email": email,
+        "password": "User@12345",
+    })
+    u_login = client.post("/api/auth/user-login", json={
+        "email": email,
+        "password": "User@12345",
+    })
+    assert u_login.status_code == 200
+    u_token = u_login.get_json()["token"]
+    u_headers = {"Authorization": f"Bearer {u_token}"}
+
+    # Portal user can access user endpoint, NOT admin endpoints
+    assert client.get("/api/auth/user/me", headers=u_headers).status_code == 200
+    assert client.get("/api/auth/me", headers=u_headers).status_code == 401
+    assert client.get("/api/admin/users", headers=u_headers).status_code == 401
+
+    # Also test synthetic userId=1 token against chat_api._user_from_token & /api/auth/me
+    uid1_tok = make_token({"userId": 1})
+    uid1_payload = read_token(uid1_tok)
+    _create_session("user", 1, uid1_payload["jti"], 3, exp=uid1_payload["exp"])
+    try:
+        assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {uid1_tok}"}).status_code == 401
+        resolved = chat_api._user_from_token(uid1_tok)
+        if resolved is not None:
+            assert resolved.get("role") not in {"super_admin", "admin"}
+    finally:
+        _revoke_session(uid1_payload["jti"])
+
+    # _session_valid must fail closed on DB exception
+    def _boom(_jti):
+        raise RuntimeError("Simulated DB failure")
+
+    monkeypatch.setattr(db, "get_session_by_jti", _boom)
+    assert _session_valid(uid1_payload["jti"]) is False
+

@@ -378,6 +378,13 @@ SESSION_LIMIT_BY_ROLE: dict = {
 _SESSION_KICKED_MSG = "You were logged in from another device. Please sign in again."
 
 
+def _session_owner(s):
+    """Return (owner_type, owner_id) supporting both snake_case SQL rows and camelCase JSON rows."""
+    otype = s.get("owner_type") or s.get("ownerType")
+    oid = s.get("owner_id") if s.get("owner_id") is not None else s.get("ownerId")
+    return otype, oid
+
+
 def _create_session(owner_type: str, owner_id, jti: str, max_sessions: int,
                     ip: str = "", ua: str = "", exp: int = 0) -> None:
     """Insert a new session row and evict the oldest if we exceed max_sessions."""
@@ -391,7 +398,7 @@ def _create_session(owner_type: str, owner_id, jti: str, max_sessions: int,
     all_sessions = db.read("sessions")
     owner_sessions = sorted(
         [s for s in all_sessions
-         if s.get("owner_type") == owner_type and s.get("owner_id") == owner_id],
+         if _session_owner(s) == (owner_type, owner_id)],
         key=lambda s: str(s.get("createdAt") or s.get("created_at") or ""),
     )
     # Evict oldest sessions until we are within the limit (leaving room for new one)
@@ -454,7 +461,7 @@ def _session_valid(jti: str) -> bool:
                 return True
             except Exception as e:
                 logger.warning("get_session_by_jti error for %s: %s", jti, e)
-                return True
+                return False
         try:
             for s in db.read("sessions"):
                 if s.get("jti") == jti:
@@ -468,11 +475,11 @@ def _session_valid(jti: str) -> bool:
                     return True
         except Exception as e:
             logger.warning("db.read('sessions') error: %s", e)
-            return True
+            return False
         return False
     except Exception as e:
         logger.warning("Error in _session_valid for %s: %s", jti, e)
-        return True
+        return False
 
 
 def _purge_expired_sessions() -> None:
@@ -671,41 +678,49 @@ _USER_RECORD_CACHE_TTL = 60.0  # seconds
 
 def invalidate_user_record_cache(user_id=None):
     with _user_record_lock:
-        if user_id:
+        if user_id is not None:
             _user_record_cache.pop(user_id, None)
             _user_record_cache.pop(str(user_id), None)
+            _user_record_cache.pop(f"admin:{user_id}", None)
         else:
             _user_record_cache.clear()
 
 
 def current_admin():
     """Read the bearer token; validate signature, expiry, AND active session.
-    Returns None for any failure (invalid token, expired, or session was evicted)."""
+    Returns None for any failure (invalid token, non-admin user token, expired, or evicted session)."""
     try:
         header = request.headers.get("Authorization", "")
         token = header[7:] if header.startswith("Bearer ") else request.args.get("token", "")
         payload = read_token(token)
         if not payload:
             return None
+        # General portal user tokens (issued by /api/auth/user-login) carry userId without adminId
+        # and must never resolve to an admins row.
+        if "userId" in payload and "adminId" not in payload:
+            return None
+        admin_id = payload.get("adminId") or payload.get("id")
+        if not admin_id:
+            return None
         # Session gate: jti must still exist in the sessions table
         jti = payload.get("jti", "")
         if not _session_valid(jti):
             return None  # session was evicted (another browser logged in) or never created
-        user_id = payload.get("adminId") or payload.get("userId") or payload.get("id")
+        cache_key = f"admin:{admin_id}"
         now_ts = time.time()
         admin = None
         with _user_record_lock:
-            cached = _user_record_cache.get(user_id)
+            cached = _user_record_cache.get(cache_key)
             if cached and (now_ts - cached["ts"] < _USER_RECORD_CACHE_TTL):
                 admin = dict(cached["data"])
         if not admin:
             try:
-                admin = db.find("admins", user_id) or db.find("users", user_id)
+                admin = db.find("admins", admin_id)
                 if admin:
                     with _user_record_lock:
-                        _user_record_cache[user_id] = {"ts": now_ts, "data": dict(admin)}
+                        _user_record_cache[cache_key] = {"ts": now_ts, "data": dict(admin)}
             except Exception as e:
-                logger.warning("db.find failed in current_admin for user %s: %s", user_id, e)
+                logger.warning("db.find failed in current_admin for admin %s: %s", admin_id, e)
                 admin = None
         if admin and admin.get("status", "active") in {"suspended", "terminated", "inactive"}:
             return None  # account disabled mid-session
@@ -1567,11 +1582,12 @@ def logout():
         if jti:
             _revoke_session(jti)
         try:
-            uid = payload.get("adminId") or payload.get("userId") or payload.get("id")
-            admin = db.find("admins", uid) or db.find("users", uid) if uid else None
+            is_user_tok = "userId" in payload and "adminId" not in payload
+            uid = payload.get("userId") if is_user_tok else (payload.get("adminId") or payload.get("id"))
+            admin = (db.find("users", uid) if is_user_tok else db.find("admins", uid)) if uid else None
             email = (admin.get("email") if admin else payload.get("email")) or ""
             name = (admin.get("name") if admin else payload.get("name")) or email or "User"
-            role = (admin.get("role") if admin else payload.get("role")) or "super_admin"
+            role = (admin.get("role") if admin else payload.get("role")) or ("user" if is_user_tok else "super_admin")
             dept = (admin.get("department") if admin else "") or ""
             if _is_presence_tracked_role(role):
                 _update_presence_cache(
@@ -1598,8 +1614,9 @@ def user_logout():
         if jti:
             _revoke_session(jti)
         try:
-            uid = payload.get("userId") or payload.get("adminId") or payload.get("id")
-            user = db.find("users", uid) or db.find("admins", uid) if uid else None
+            is_user_tok = "userId" in payload and "adminId" not in payload
+            uid = payload.get("userId") if is_user_tok else (payload.get("adminId") or payload.get("id"))
+            user = (db.find("users", uid) if is_user_tok else db.find("admins", uid)) if uid else None
             email = (user.get("email") if user else payload.get("email")) or ""
             name = (user.get("name") if user else payload.get("name")) or email or "User"
             role = (user.get("role") if user else payload.get("role")) or "user"
@@ -3123,8 +3140,7 @@ _USER_RELATED_COLLECTIONS = (
 def _invalidate_account_caches(user_id=None, emails=None, clear_presence=False):
     """Clear in-memory admin/user indexes, cached user records, and optional presence cache."""
     if user_id is not None:
-        with _user_record_lock:
-            _user_record_cache.pop(user_id, None)
+        invalidate_user_record_cache(user_id)
     norm_emails = []
     for em in (emails or []):
         em_s = (em or "").strip().lower()
@@ -3146,11 +3162,15 @@ def _invalidate_account_caches(user_id=None, emails=None, clear_presence=False):
 def _revoke_sessions_for_account(admin_id=None, portal_user_ids=None, emails=None):
     """Revoke every active session belonging to this admin/portal account and disconnect sockets."""
     portal_ids = set(portal_user_ids or [])
+    portal_id_strs = {str(pid) for pid in portal_ids}
+    if admin_id is not None:
+        invalidate_user_record_cache(admin_id)
+    if hasattr(db, "invalidate_cache"):
+        db.invalidate_cache("sessions")
     for s in list(db.read("sessions") or []):
-        otype = s.get("ownerType")
-        oid = s.get("ownerId")
+        otype, oid = _session_owner(s)
         match_admin = admin_id is not None and otype == "admin" and str(oid) == str(admin_id)
-        match_portal = otype == "user" and oid in portal_ids
+        match_portal = otype == "user" and oid is not None and (oid in portal_ids or str(oid) in portal_id_strs)
         if match_admin or match_portal:
             jti = s.get("jti")
             if jti:
@@ -3219,11 +3239,16 @@ def _collect_account_related_records(user):
     for col, _key in _USER_RELATED_COLLECTIONS:
         related[col] = [r for r in (db.read(col) or []) if _matches_row(col, r)]
 
-    matched_sessions = [
-        s for s in (db.read("sessions") or [])
-        if (s.get("ownerType") == "admin" and str(s.get("ownerId")) == str(admin_id))
-        or (s.get("ownerType") == "user" and s.get("ownerId") in portal_ids)
-    ]
+    if hasattr(db, "invalidate_cache"):
+        db.invalidate_cache("sessions")
+    portal_id_strs = {str(pid) for pid in portal_ids}
+    matched_sessions = []
+    for s in (db.read("sessions") or []):
+        otype, oid = _session_owner(s)
+        if (otype == "admin" and str(oid) == str(admin_id)) or (
+            otype == "user" and oid is not None and (oid in portal_ids or str(oid) in portal_id_strs)
+        ):
+            matched_sessions.append(s)
     related["sessions"] = matched_sessions
     return matched_employees, matched_portal_users, related
 
@@ -4062,12 +4087,13 @@ def presence_heartbeat():
         header = request.headers.get("Authorization", "")
         token = header[7:] if header.startswith("Bearer ") else request.args.get("token", "")
         payload = read_token(token)
-        if payload:
-            uid = payload.get("adminId") or payload.get("userId") or payload.get("id")
+        if payload and _session_valid(payload.get("jti", "")):
+            is_portal_user = "userId" in payload and "adminId" not in payload
+            uid = payload.get("userId") if is_portal_user else (payload.get("adminId") or payload.get("id"))
             if uid:
-                user = db.find("admins", uid) or db.find("users", uid)
+                user = db.find("users", uid) if is_portal_user else db.find("admins", uid)
             if not user:
-                default_role = "user" if payload.get("userId") and not payload.get("adminId") else "viewer"
+                default_role = "user" if is_portal_user else "viewer"
                 user = {
                     "id": uid or 1,
                     "name": payload.get("name") or "User",
@@ -4078,7 +4104,7 @@ def presence_heartbeat():
     if not user:
         return error("Unauthorized", 401)
 
-    role = user.get("role") or ("user" if user.get("userId") and not user.get("adminId") else "viewer")
+    role = user.get("role") or "user"
     if not _is_presence_tracked_role(role):
         return jsonify({"ok": True, "tracked": False})
 
@@ -4114,17 +4140,18 @@ def presence_event():
     if not payload:
         return error("Unauthorized", 401)
 
-    uid = payload.get("adminId") or payload.get("userId") or payload.get("id")
+    is_portal_user = "userId" in payload and "adminId" not in payload
+    uid = payload.get("userId") if is_portal_user else (payload.get("adminId") or payload.get("id"))
     email = (payload.get("email") or "").strip().lower()
     user = None
     if uid:
-        user = db.find("admins", uid) or db.find("users", uid)
+        user = db.find("users", uid) if is_portal_user else db.find("admins", uid)
     if not user and email:
-        all_people = (db.read("admins") or []) + (db.read("users") or [])
-        user = next((p for p in all_people if (p.get("email") or "").lower() == email), None)
+        pool = (db.read("users") or []) if is_portal_user else (db.read("admins") or [])
+        user = next((p for p in pool if (p.get("email") or "").lower() == email), None)
 
     if not user:
-        default_role = "user" if payload.get("userId") and not payload.get("adminId") else "viewer"
+        default_role = "user" if is_portal_user else "viewer"
         user = {
             "id": uid or 1,
             "name": payload.get("name") or email or "User",
@@ -4133,7 +4160,7 @@ def presence_event():
             "department": payload.get("department") or ""
         }
 
-    role = user.get("role") or ("user" if payload.get("userId") and not payload.get("adminId") else "viewer")
+    role = user.get("role") or ("user" if is_portal_user else "viewer")
     if not _is_presence_tracked_role(role):
         return jsonify({"ok": True, "tracked": False})
 

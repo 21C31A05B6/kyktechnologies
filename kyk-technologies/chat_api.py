@@ -138,17 +138,24 @@ def _user_from_token(token):
     jti = payload.get("jti", "")
     if _session_valid_callback and not _session_valid_callback(jti):
         return None
-    admin_id = payload.get("adminId") or payload.get("id") or payload.get("userId")
+    is_portal_user = "userId" in payload and "adminId" not in payload
+    admin_id = payload.get("userId") if is_portal_user else (payload.get("adminId") or payload.get("id"))
     if not admin_id:
         return None
-    user_row = (db.find("admins", admin_id) or
-                db.find("admins", str(admin_id)) or
-                (db.find("admins", int(admin_id)) if str(admin_id).isdigit() else None) or
-                db.find("users", admin_id) or
-                db.find("users", str(admin_id)) or
-                (db.find("users", int(admin_id)) if str(admin_id).isdigit() else None))
-    if not user_row:
-        # Fallback query directly to User model
+    if is_portal_user:
+        user_row = (
+            db.find("users", admin_id)
+            or db.find("users", str(admin_id))
+            or (db.find("users", int(admin_id)) if str(admin_id).isdigit() else None)
+        )
+    else:
+        user_row = (
+            db.find("admins", admin_id)
+            or db.find("admins", str(admin_id))
+            or (db.find("admins", int(admin_id)) if str(admin_id).isdigit() else None)
+        )
+    if not user_row and not is_portal_user:
+        # Fallback query directly to User model only when admins record is absent
         try:
             with _get_session() as s:
                 u = s.get(User, int(admin_id))

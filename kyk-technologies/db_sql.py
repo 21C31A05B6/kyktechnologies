@@ -520,6 +520,8 @@ def create_session(owner_type, owner_id, jti, max_sessions, ip="", ua="", exp=0)
 
         session.commit()
 
+    invalidate_cache("sessions")
+
 
 
 
@@ -537,6 +539,8 @@ def revoke_session(jti):
         session.execute(delete(SessionRecord).where(SessionRecord.jti == jti))
 
         session.commit()
+
+    invalidate_cache("sessions")
 
 
 
@@ -1204,6 +1208,8 @@ def insert(collection, row):
 
             entry["by_id"][res["id"]] = dict(res)
 
+            entry["by_id"][str(res["id"])] = dict(res)
+
             entry["ts"] = time.time()
 
         if collection in ("admins", "users", "employees"):
@@ -1532,11 +1538,13 @@ def update(collection, row_id, patch):
 
         if entry:
 
-            entry["by_id"][row_id] = dict(res)
+            entry["by_id"][res["id"]] = dict(res)
+
+            entry["by_id"][str(res["id"])] = dict(res)
 
             for idx, item in enumerate(entry["rows"]):
 
-                if item.get("id") == row_id:
+                if str(item.get("id")) == str(row_id):
 
                     entry["rows"][idx] = dict(res)
 
@@ -1772,7 +1780,13 @@ def remove(collection, row_id):
 
             entry["by_id"].pop(row_id, None)
 
-            entry["rows"] = [r for r in entry["rows"] if r.get("id") != row_id]
+            entry["by_id"].pop(str(row_id), None)
+
+            if str(row_id).isdigit():
+
+                entry["by_id"].pop(int(row_id), None)
+
+            entry["rows"] = [r for r in entry["rows"] if str(r.get("id")) != str(row_id)]
 
             entry["ts"] = time.time()
 
